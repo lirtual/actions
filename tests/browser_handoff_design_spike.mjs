@@ -30,6 +30,21 @@ async function mcp(args){
  send({jsonrpc:'2.0',method:'notifications/initialized'});
  return {p,req,async tools(){const list=[];let cursor;do{const r=await req('tools/list',cursor?{cursor}:{});list.push(...r.tools);cursor=r.nextCursor}while(cursor);return list},async tool(name,args={}){const r=await req('tools/call',{name,arguments:args});if(r.isError){console.log('Synthetic tool error:',name,JSON.stringify(r.content).slice(0,1000));throw Error(name+' tool error')}return r}};
 }
+async function pageIdFor(client,url){
+ const result=await client.tool('list_pages');
+ const pages=result.structuredContent?.pages;
+ const p=Array.isArray(pages)?pages.find(x=>x.url===url):undefined;
+ if(Number.isInteger(p?.id))return p.id;
+ for(const item of result.content??[]){
+  if(item.type!=='text')continue;
+  for(const line of item.text.split('\n')){
+   const m=line.match(/^\s*(\d+)\s*:\s*/);
+   if(m&&line.includes(url))return Number(m[1]);
+  }
+ }
+ console.log('Synthetic list_pages output:',JSON.stringify(result).slice(0,1500));
+ throw Error('Could not resolve fixture page ID');
+}
 const config=['--headless','--categoryPwa','--categoryExtensions','--categoryWebauthn','--no-usage-statistics','--no-performance-crux'];
 try{
  server=createServer((req,res)=>{res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end('<!doctype html><title>Fixture</title><label>Test entry<input id="entry"></label><p>synthetic handoff</p>')});
@@ -38,9 +53,9 @@ try{
  const baseline=await mcp([...config,'--userDataDir='+join(base,'baseline')]);
  const a=await baseline.tools();
  await baseline.tool('new_page',{url});
- let baselineSnapshot=true;
- try{await baseline.tool('take_snapshot')}catch{baselineSnapshot=false}
- console.log('Baseline pipe snapshot:',baselineSnapshot);
+ const baselineId=await pageIdFor(baseline,url);
+ await baseline.tool('take_snapshot',{pageId:baselineId});
+ console.log('Baseline pipe snapshot: PASS');
  await baseline.tool('close_browser').catch(()=>{});
  baseline.p.stdin.end();await bounded(once(baseline.p,'exit'),'baseline stop',10000);
  const profile=join(base,'managed');
@@ -49,6 +64,7 @@ try{
  assert.deepEqual(b,a);
  console.log('Unchanged official tool catalog:',b.length);
  await dual.tool('new_page',{url});
+ const pageId=await pageIdFor(dual,url);
  let port;
  for(let i=0;i<30;i++){try{port=Number((await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0]);if(port>0)break}catch{}await delay(100)}
  assert(port>0,'No simultaneous CDP endpoint');
@@ -77,12 +93,11 @@ try{
  await cdp('Input.insertText',{text:'handoff-中文-marker'});
  const direct=await cdp('Runtime.evaluate',{expression:"document.getElementById('entry').value",returnByValue:true});
  assert.equal(direct.result.value,'handoff-中文-marker');
- const readback=await dual.tool('evaluate_script',{function:"() => document.getElementById('entry').value"});
+ const readback=await dual.tool('evaluate_script',{pageId,function:"() => document.getElementById('entry').value"});
  assert(JSON.stringify(readback).includes('handoff-中文-marker'),'MCP did not see Owner input');
- let dualSnapshot=true;
- try{const snap=await dual.tool('take_snapshot');assert(JSON.stringify(snap).includes('handoff-中文-marker'),'Snapshot did not contain input')}catch{dualSnapshot=false}
- console.log('Dual pipe snapshot:',dualSnapshot);
- assert.equal(dualSnapshot,baselineSnapshot,'Snapshot behavior differs from baseline');
+ const snap=await dual.tool('take_snapshot',{pageId});
+ assert(JSON.stringify(snap).includes('handoff-中文-marker'),'Snapshot did not contain input');
+ console.log('Dual pipe snapshot: PASS');
  const frame=new Promise(resolve=>frameResolve=resolve);
  await cdp('Page.startScreencast',{format:'jpeg',quality:55,maxWidth:800,maxHeight:600,everyNthFrame:1});
  await bounded(frame,'first screencast frame');
@@ -90,7 +105,7 @@ try{
  assert(frameCount>0&&frameBytes>0);
  console.log('Same-page input read-back PASS; JPEG frame bytes:',frameBytes);
  ws.close();ws=undefined;
- const shot=await dual.tool('take_screenshot');
+ const shot=await dual.tool('take_screenshot',{pageId});
  assert(shot.content.some(x=>x.type==='image'));
  console.log('Original pipe remains operational after handoff; native MCP image PASS');
  const ext=await mcp(['--browserUrl='+endpoint,'--categoryPwa','--categoryExtensions','--categoryWebauthn','--no-usage-statistics','--no-performance-crux']);
@@ -105,7 +120,7 @@ try{
  for(let i=0;i<30;i++){try{await fetch(endpoint+'/json/version',{signal:AbortSignal.timeout(300)});await delay(100)}catch{console.log('Managed stop closed local endpoint');break}if(i===29)throw Error('Endpoint still listening')}
 }finally{
  ws?.close();
- for(const p of clients)if(p.exitCode===null&&!p.killed)p.kill('SIGTERM');
+ for(const p of clients){if(p.exitCode===null&&p.signalCode===null){const done=once(p,'exit');p.stdin.end();try{await bounded(done,'cleanup process',5000)}catch{p.kill('SIGTERM');try{await bounded(done,'cleanup termination',5000)}catch{p.kill('SIGKILL')}}}}
  if(server)server.close();
- await rm(base,{recursive:true,force:true});
+ await rm(base,{recursive:true,force:true,maxRetries:10,retryDelay:200});
 }
