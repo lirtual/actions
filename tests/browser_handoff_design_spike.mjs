@@ -28,7 +28,7 @@ async function mcp(args){
  }
  await req('initialize',{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'design-spike',version:'1'}});
  send({jsonrpc:'2.0',method:'notifications/initialized'});
- return {p,req,async tools(){const list=[];let cursor;do{const r=await req('tools/list',cursor?{cursor}:{});list.push(...r.tools);cursor=r.nextCursor}while(cursor);return list},async tool(name,args={}){const r=await req('tools/call',{name,arguments:args});assert(!r.isError,name+' tool error');return r}};
+ return {p,req,async tools(){const list=[];let cursor;do{const r=await req('tools/list',cursor?{cursor}:{});list.push(...r.tools);cursor=r.nextCursor}while(cursor);return list},async tool(name,args={}){const r=await req('tools/call',{name,arguments:args});if(r.isError){console.log('Synthetic tool error:',name,JSON.stringify(r.content).slice(0,1000));throw Error(name+' tool error')}return r}};
 }
 const config=['--headless','--categoryPwa','--categoryExtensions','--categoryWebauthn','--no-usage-statistics','--no-performance-crux'];
 try{
@@ -37,6 +37,11 @@ try{
  const url='http://127.0.0.1:'+server.address().port+'/';
  const baseline=await mcp([...config,'--userDataDir='+join(base,'baseline')]);
  const a=await baseline.tools();
+ await baseline.tool('new_page',{url});
+ let baselineSnapshot=true;
+ try{await baseline.tool('take_snapshot')}catch{baselineSnapshot=false}
+ console.log('Baseline pipe snapshot:',baselineSnapshot);
+ await baseline.tool('close_browser').catch(()=>{});
  baseline.p.stdin.end();await bounded(once(baseline.p,'exit'),'baseline stop',10000);
  const profile=join(base,'managed');
  const dual=await mcp([...config,'--userDataDir='+profile,'--chromeArg=--remote-debugging-port=0','--chromeArg=--remote-debugging-address=127.0.0.1']);
@@ -70,8 +75,14 @@ try{
  }
  await cdp('Runtime.evaluate',{expression:"document.getElementById('entry').focus()"});
  await cdp('Input.insertText',{text:'handoff-中文-marker'});
- const snap=await dual.tool('take_snapshot');
- assert(JSON.stringify(snap).includes('handoff-中文-marker'),'MCP did not see Owner input');
+ const direct=await cdp('Runtime.evaluate',{expression:"document.getElementById('entry').value",returnByValue:true});
+ assert.equal(direct.result.value,'handoff-中文-marker');
+ const readback=await dual.tool('evaluate_script',{function:"() => document.getElementById('entry').value"});
+ assert(JSON.stringify(readback).includes('handoff-中文-marker'),'MCP did not see Owner input');
+ let dualSnapshot=true;
+ try{const snap=await dual.tool('take_snapshot');assert(JSON.stringify(snap).includes('handoff-中文-marker'),'Snapshot did not contain input')}catch{dualSnapshot=false}
+ console.log('Dual pipe snapshot:',dualSnapshot);
+ assert.equal(dualSnapshot,baselineSnapshot,'Snapshot behavior differs from baseline');
  const frame=new Promise(resolve=>frameResolve=resolve);
  await cdp('Page.startScreencast',{format:'jpeg',quality:55,maxWidth:800,maxHeight:600,everyNthFrame:1});
  await bounded(frame,'first screencast frame');
