@@ -1,0 +1,100 @@
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {createServer} from 'node:http';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import assert from 'node:assert/strict';
+import readline from 'node:readline';
+const base=await mkdtemp(join(tmpdir(),'synthetic-browser-dual-'));
+const bin=process.argv[2];
+const clients=[];
+let ws,server;
+const delay=ms=>new Promise(r=>setTimeout(r,ms));
+async function bounded(p,label,ms=30000){
+ let t;try{return await Promise.race([p,new Promise((_,j)=>{t=setTimeout(()=>j(Error(label+' timeout')),ms)})])}finally{clearTimeout(t)}
+}
+async function mcp(args){
+ const p=spawn(bin,args,{stdio:['pipe','pipe','ignore']});
+ clients.push(p);
+ const pending=new Map();let id=0;
+ readline.createInterface({input:p.stdout}).on('line',s=>{try{const v=JSON.parse(s);if(pending.has(v.id)){pending.get(v.id)(v);pending.delete(v.id)}}catch{}});
+ const send=v=>p.stdin.write(JSON.stringify(v)+'\n');
+ async function req(method,params={}){
+  const n=++id;
+  const res=await bounded(new Promise(resolve=>{pending.set(n,resolve);send({jsonrpc:'2.0',id:n,method,params})}),method,60000);
+  assert(!res.error,method+' protocol error');
+  return res.result;
+ }
+ await req('initialize',{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'design-spike',version:'1'}});
+ send({jsonrpc:'2.0',method:'notifications/initialized'});
+ return {p,req,async tools(){const list=[];let cursor;do{const r=await req('tools/list',cursor?{cursor}:{});list.push(...r.tools);cursor=r.nextCursor}while(cursor);return list},async tool(name,args={}){const r=await req('tools/call',{name,arguments:args});assert(!r.isError,name+' tool error');return r}};
+}
+const config=['--headless','--categoryPwa','--categoryExtensions','--categoryWebauthn','--no-usage-statistics','--no-performance-crux'];
+try{
+ server=createServer((req,res)=>{res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end('<!doctype html><title>Fixture</title><label>Test entry<input id="entry"></label><p>synthetic handoff</p>')});
+ server.listen(0,'127.0.0.1');await once(server,'listening');
+ const url='http://127.0.0.1:'+server.address().port+'/';
+ const baseline=await mcp([...config,'--userDataDir='+join(base,'baseline')]);
+ const a=await baseline.tools();
+ baseline.p.stdin.end();await bounded(once(baseline.p,'exit'),'baseline stop',10000);
+ const profile=join(base,'managed');
+ const dual=await mcp([...config,'--userDataDir='+profile,'--chromeArg=--remote-debugging-port=0','--chromeArg=--remote-debugging-address=127.0.0.1']);
+ const b=await dual.tools();
+ assert.deepEqual(b,a);
+ console.log('Unchanged official tool catalog:',b.length);
+ await dual.tool('new_page',{url});
+ let port;
+ for(let i=0;i<30;i++){try{port=Number((await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0]);if(port>0)break}catch{}await delay(100)}
+ assert(port>0,'No simultaneous CDP endpoint');
+ const endpoint='http://127.0.0.1:'+port;
+ const pages=await (await fetch(endpoint+'/json/list')).json();
+ const page=pages.find(x=>x.type==='page'&&x.url===url);
+ assert(page&&new URL(page.webSocketDebuggerUrl).hostname==='127.0.0.1');
+ ws=new WebSocket(page.webSocketDebuggerUrl);
+ await bounded(once(ws,'open'),'CDP open');
+ let seq=0;const pending=new Map();let frameResolve,frameCount=0,frameBytes=0;
+ ws.addEventListener('message',e=>{
+  const msg=JSON.parse(e.data);
+  if(msg.id&&pending.has(msg.id)){pending.get(msg.id)(msg);pending.delete(msg.id)}
+  if(msg.method==='Page.screencastFrame'){
+   frameCount++;frameBytes=Math.max(frameBytes,Buffer.from(msg.params.data,'base64').length);
+   ws.send(JSON.stringify({id:++seq,method:'Page.screencastFrameAck',params:{sessionId:msg.params.sessionId}}));
+   frameResolve?.();
+  }
+ });
+ async function cdp(method,params={}){
+  const id=++seq;
+  const r=await bounded(new Promise(resolve=>{pending.set(id,resolve);ws.send(JSON.stringify({id,method,params}))}),method);
+  assert(!r.error,method+' CDP error');return r.result;
+ }
+ await cdp('Runtime.evaluate',{expression:"document.getElementById('entry').focus()"});
+ await cdp('Input.insertText',{text:'handoff-中文-marker'});
+ const snap=await dual.tool('take_snapshot');
+ assert(JSON.stringify(snap).includes('handoff-中文-marker'),'MCP did not see Owner input');
+ const frame=new Promise(resolve=>frameResolve=resolve);
+ await cdp('Page.startScreencast',{format:'jpeg',quality:55,maxWidth:800,maxHeight:600,everyNthFrame:1});
+ await bounded(frame,'first screencast frame');
+ await cdp('Page.stopScreencast');
+ assert(frameCount>0&&frameBytes>0);
+ console.log('Same-page input read-back PASS; JPEG frame bytes:',frameBytes);
+ ws.close();ws=undefined;
+ const shot=await dual.tool('take_screenshot');
+ assert(shot.content.some(x=>x.type==='image'));
+ console.log('Original pipe remains operational after handoff; native MCP image PASS');
+ const ext=await mcp(['--browserUrl='+endpoint,'--categoryPwa','--categoryExtensions','--categoryWebauthn','--no-usage-statistics','--no-performance-crux']);
+ const extTools=await ext.tools();
+ console.log('External connection catalog count:',extTools.length,'missing:',a.filter(x=>!extTools.some(y=>y.name===x.name)).map(x=>x.name).join(',')||'none');
+ await ext.tool('list_pages');
+ ext.p.stdin.end();await bounded(once(ext.p,'exit'),'external stop',10000);
+ await dual.tool('list_pages');
+ console.log('External MCP disconnect did not close managed browser');
+ if(b.some(x=>x.name==='close_browser'))await dual.tool('close_browser');
+ dual.p.stdin.end();await bounded(once(dual.p,'exit'),'managed stop',15000);
+ for(let i=0;i<30;i++){try{await fetch(endpoint+'/json/version',{signal:AbortSignal.timeout(300)});await delay(100)}catch{console.log('Managed stop closed local endpoint');break}if(i===29)throw Error('Endpoint still listening')}
+}finally{
+ ws?.close();
+ for(const p of clients)if(p.exitCode===null&&!p.killed)p.kill('SIGTERM');
+ if(server)server.close();
+ await rm(base,{recursive:true,force:true});
+}
