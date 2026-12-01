@@ -1,0 +1,22 @@
+name: Browser handoff design spike (synthetic only)
+on:
+  push:
+    branches: [experiment/ubuntu-browser-cache-20261202]
+    paths: [.github/workflows/browser-handoff-design-spike.yml]
+permissions:
+  contents: read
+jobs:
+  dual-transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install reviewed official MCP package only
+        run: npm install --prefix "$RUNNER_TEMP/browser-spike-mcp" --no-audit --no-fund --no-save chrome-devtools-mcp@1.14.0
+      - name: Verify same-browser pipe and loopback CDP
+        run: node tests/browser_handoff_design_spike.mjs "$RUNNER_TEMP/browser-spike-mcp/node_modules/.bin/chrome-devtools-mcp"
+      - name: Remove disposable npm package
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/browser-spike-mcp"
