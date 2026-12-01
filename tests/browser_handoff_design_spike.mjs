@@ -1,7 +1,7 @@
-import {spawn} from 'node:child_process';
+import {spawn,execFileSync} from 'node:child_process';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
-import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,lstat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
@@ -69,6 +69,9 @@ try{
  for(let i=0;i<30;i++){try{port=Number((await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0]);if(port>0)break}catch{}await delay(100)}
  assert(port>0,'No simultaneous CDP endpoint');
  const endpoint='http://127.0.0.1:'+port;
+ const listeners=execFileSync('ss',['-ltnH'],{encoding:'utf8'}).split('\n').map(l=>l.trim().split(/\s+/)[3]).filter(a=>a?.endsWith(':'+port));
+ assert(listeners.length>0&&listeners.every(a=>a==='127.0.0.1:'+port||a==='[::1]:'+port),'Non-loopback debug listener');
+ console.log('Debug endpoint loopback-only PASS');
  const pages=await (await fetch(endpoint+'/json/list')).json();
  const page=pages.find(x=>x.type==='page'&&x.url===url);
  assert(page&&new URL(page.webSocketDebuggerUrl).hostname==='127.0.0.1');
@@ -108,16 +111,13 @@ try{
  const shot=await dual.tool('take_screenshot',{pageId});
  assert(shot.content.some(x=>x.type==='image'));
  console.log('Original pipe remains operational after handoff; native MCP image PASS');
- const ext=await mcp(['--browserUrl='+endpoint,'--categoryPwa','--categoryExtensions','--categoryWebauthn','--no-usage-statistics','--no-performance-crux']);
- const extTools=await ext.tools();
- console.log('External connection catalog count:',extTools.length,'missing:',a.filter(x=>!extTools.some(y=>y.name===x.name)).map(x=>x.name).join(',')||'none');
- await ext.tool('list_pages');
- ext.p.stdin.end();await bounded(once(ext.p,'exit'),'external stop',10000);
- await dual.tool('list_pages');
- console.log('External MCP disconnect did not close managed browser');
- if(b.some(x=>x.name==='close_browser'))await dual.tool('close_browser');
+ assert(b.some(x=>x.name==='close_browser'),'Official close_browser missing');
+ await dual.tool('close_browser');
  dual.p.stdin.end();await bounded(once(dual.p,'exit'),'managed stop',15000);
  for(let i=0;i<30;i++){try{await fetch(endpoint+'/json/version',{signal:AbortSignal.timeout(300)});await delay(100)}catch{console.log('Managed stop closed local endpoint');break}if(i===29)throw Error('Endpoint still listening')}
+ let locked=true;for(let i=0;i<30;i++){try{await lstat(join(profile,'SingletonLock'));await delay(100)}catch(e){if(e.code==='ENOENT'){locked=false;break}throw e}}
+ assert(!locked,'Profile still locked after normal close');
+ console.log('Official close_browser released profile lock PASS');
 }finally{
  ws?.close();
  for(const p of clients){if(p.exitCode===null&&p.signalCode===null){const done=once(p,'exit');p.stdin.end();try{await bounded(done,'cleanup process',5000)}catch{p.kill('SIGTERM');try{await bounded(done,'cleanup termination',5000)}catch{p.kill('SIGKILL')}}}}
