@@ -111,13 +111,21 @@ try{
  const shot=await dual.tool('take_screenshot',{pageId});
  assert(shot.content.some(x=>x.type==='image'));
  console.log('Original pipe remains operational after handoff; native MCP image PASS');
- assert(b.some(x=>x.name==='close_browser'),'Official close_browser missing');
- await dual.tool('close_browser');
+ // The exact tested upstream version does not expose close_browser.
+ const version=await (await fetch(endpoint+'/json/version')).json();
+ assert.equal(new URL(version.webSocketDebuggerUrl).hostname,'127.0.0.1');
+ ws=new WebSocket(version.webSocketDebuggerUrl);
+ await bounded(once(ws,'open'),'browser-level CDP open');
+ const closed=once(ws,'close');
+ ws.send(JSON.stringify({id:1,method:'Browser.close'}));
+ // A close command can disconnect before replying. Confirm the effect below.
+ await bounded(closed,'browser connection closed',15000);
+ ws=undefined;
  dual.p.stdin.end();await bounded(once(dual.p,'exit'),'managed stop',15000);
  for(let i=0;i<30;i++){try{await fetch(endpoint+'/json/version',{signal:AbortSignal.timeout(300)});await delay(100)}catch{console.log('Managed stop closed local endpoint');break}if(i===29)throw Error('Endpoint still listening')}
  let locked=true;for(let i=0;i<30;i++){try{await lstat(join(profile,'SingletonLock'));await delay(100)}catch(e){if(e.code==='ENOENT'){locked=false;break}throw e}}
  assert(!locked,'Profile still locked after normal close');
- console.log('Official close_browser released profile lock PASS');
+ console.log('CDP Browser.close released profile lock PASS');
 }finally{
  ws?.close();
  for(const p of clients){if(p.exitCode===null&&p.signalCode===null){const done=once(p,'exit');p.stdin.end();try{await bounded(done,'cleanup process',5000)}catch{p.kill('SIGTERM');try{await bounded(done,'cleanup termination',5000)}catch{p.kill('SIGKILL')}}}}
