@@ -1,4 +1,4 @@
-name: Browser handoff design spike (synthetic only, explicit page ID)
+name: Browser handoff design spike (synthetic only, selected path and shutdown)
 on:
   push:
     branches: [experiment/ubuntu-browser-cache-20261202]
