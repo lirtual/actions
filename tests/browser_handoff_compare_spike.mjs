@@ -47,7 +47,7 @@ async function pageIdFor(client,url){
 }
 const config=['--headless','--categoryPwa','--categoryExtensions','--categoryWebauthn','--no-usage-statistics','--no-performance-crux'];
 try{
- server=createServer((req,res)=>{res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fixture</title><style>body{margin:0}#entry{position:absolute;left:30px;top:20px;width:240px;height:32px}#drag{position:absolute;left:30px;top:70px;width:80px;height:40px;background:#29a}#canvas{position:absolute;top:130px;left:0}#bottom{height:2400px}</style><input id="entry"><div id="drag">drag</div><canvas id="canvas" width="800" height="440"></canvas><div id="bottom"></div><script>window.dragged=false;let d=document.getElementById("drag");d.onpointerdown=e=>d.setPointerCapture(e.pointerId);d.onpointerup=e=>window.dragged=e.clientX>150;const c=document.getElementById("canvas"),x=c.getContext("2d");let z=123456;const rnd=()=>{z=(1664525*z+1013904223)>>>0;return z>>>24};let im=x.createImageData(800,440);for(let i=0;i<im.data.length;i+=4){im.data[i]=rnd();im.data[i+1]=rnd();im.data[i+2]=rnd();im.data[i+3]=255}x.putImageData(im,0,0);window.timer=setInterval(()=>{x.fillStyle="rgb("+rnd()+","+rnd()+","+rnd()+")";x.fillRect(10,10,200,100)},100)</script>')});
+ server=createServer((req,res)=>{res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fixture</title><style>body{margin:0}#entry{position:absolute;left:30px;top:20px;width:240px;height:32px}#drag{position:absolute;left:30px;top:70px;width:80px;height:40px;background:#29a}#canvas{position:absolute;top:130px;left:0}#bottom{height:2400px}</style><input id="entry"><div id="drag">drag</div><canvas id="canvas" width="800" height="440"></canvas><div id="bottom"></div><script>window.dragged=false;window.events=[];let d=document.getElementById("drag");for(const name of ["pointerdown","pointermove","pointerup","pointercancel"])document.addEventListener(name,e=>window.events.push([name,e.target.id,e.clientX,e.clientY,e.buttons]));d.onpointerdown=e=>d.setPointerCapture(e.pointerId);d.onpointerup=e=>window.dragged=e.clientX>150;const c=document.getElementById("canvas"),x=c.getContext("2d");let z=123456;const rnd=()=>{z=(1664525*z+1013904223)>>>0;return z>>>24};let im=x.createImageData(800,440);for(let i=0;i<im.data.length;i+=4){im.data[i]=rnd();im.data[i+1]=rnd();im.data[i+2]=rnd();im.data[i+3]=255}x.putImageData(im,0,0);window.timer=setInterval(()=>{x.fillStyle="rgb("+rnd()+","+rnd()+","+rnd()+")";x.fillRect(10,10,200,100)},100)</script>')});
  server.listen(0,'127.0.0.1');await once(server,'listening');
  const url='http://127.0.0.1:'+server.address().port+'/';
  const baseline=await mcp([...config,'--userDataDir='+join(base,'baseline')]);
@@ -97,10 +97,16 @@ try{
  await cdp('Input.insertText',{text:'handoff-中文-marker'});
  const direct=await cdp('Runtime.evaluate',{expression:"document.getElementById('entry').value",returnByValue:true});
  assert.equal(direct.result.value,'handoff-中文-marker');
- await cdp('Input.dispatchMouseEvent',{type:'mousePressed',x:60,y:90,button:'left',clickCount:1});
- await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x:200,y:90,buttons:1});
- await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',x:200,y:90,button:'left',clickCount:1});
- assert.equal((await cdp('Runtime.evaluate',{expression:'window.dragged',returnByValue:true})).result.value,true);
+ const dragRect=(await cdp('Runtime.evaluate',{expression:"(()=>{const r=document.getElementById('drag').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.id}})()",returnByValue:true})).result.value;
+ assert.equal(dragRect.hit,'drag');
+ await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x:dragRect.x,y:dragRect.y,buttons:0});
+ await cdp('Input.dispatchMouseEvent',{type:'mousePressed',x:dragRect.x,y:dragRect.y,button:'left',buttons:1,clickCount:1});
+ for(let i=1;i<=5;i++){await delay(25);await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x:dragRect.x+30*i,y:dragRect.y,button:'none',buttons:1});}
+ await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',x:dragRect.x+150,y:dragRect.y,button:'left',buttons:0,clickCount:1});
+ await delay(100);
+ const drag=(await cdp('Runtime.evaluate',{expression:'({dragged:window.dragged,events:window.events.slice(-20)})',returnByValue:true})).result.value;
+ console.log('Synthetic drag result:',JSON.stringify(drag));
+ const dragPassed=drag.dragged===true;
  await cdp('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:60,y:35}]});
  await cdp('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
  await cdp('Input.dispatchMouseEvent',{type:'mouseWheel',x:500,y:300,deltaX:0,deltaY:500});
@@ -109,7 +115,7 @@ try{
  await cdp('Runtime.evaluate',{expression:'scrollTo(0,0)'});
  const readback=await dual.tool('evaluate_script',{pageId,function:"() => document.getElementById('entry').value"});
  assert(JSON.stringify(readback).includes('handoff-中文-marker'));
- console.log('Mouse click, drag, touch dispatch, wheel scroll, Chinese input and official read-back PASS');
+ console.log('Mouse click, touch dispatch, wheel scroll, Chinese input and official read-back PASS; drag='+dragPassed);
  for(const [width,height,quality] of [[800,600,55],[800,600,35],[640,480,35]]){
   frames.length=0;
   const first=new Promise(resolve=>frameResolve=resolve);
@@ -140,6 +146,7 @@ try{
  let locked=true;for(let i=0;i<30;i++){try{await lstat(join(profile,'SingletonLock'));await delay(100)}catch(e){if(e.code==='ENOENT'){locked=false;break}throw e}}
  assert(!locked,'Profile still locked after normal close');
  console.log('CDP Browser.close released profile lock PASS');
+ assert(dragPassed,'Drag did not reach fixture pointerup');
 }finally{
  ws?.close();
  for(const p of clients){if(p.exitCode===null&&p.signalCode===null){const done=once(p,'exit');p.stdin.end();try{await bounded(done,'cleanup process',5000)}catch{p.kill('SIGTERM');try{await bounded(done,'cleanup termination',5000)}catch{p.kill('SIGKILL')}}}}
