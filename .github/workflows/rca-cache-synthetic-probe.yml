@@ -9,8 +9,6 @@ jobs:
   independent-run:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      RUNNER_ENVIRONMENT: ${{ runner.environment }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -51,6 +49,7 @@ jobs:
         shell: bash
         env:
           PROBE_MODE: ${{ steps.probe.outputs.mode }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -euo pipefail
           export RCA_TEST_CACHE_SCRIPTS="$GITHUB_WORKSPACE/.github/scripts"
