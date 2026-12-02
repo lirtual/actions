@@ -124,6 +124,11 @@ try{
  const readback=await dual.tool('evaluate_script',{pageId,function:"() => document.getElementById('entry').value"});
  assert(JSON.stringify(readback).includes('handoff-中文-marker'));
  console.log('Mouse click, touch dispatch, wheel scroll, Chinese input and official read-back PASS; drag='+dragPassed);
+ await cdp('Emulation.setDeviceMetricsOverride',{width:800,height:600,deviceScaleFactor:1,mobile:false});
+ await delay(200);
+ const vp=(await cdp('Runtime.evaluate',{expression:'[innerWidth,innerHeight]',returnByValue:true})).result.value;
+ assert.deepEqual(vp,[800,600]);
+ console.log('Full size stress viewport:',JSON.stringify(vp));
  for(const [width,height,quality] of [[800,600,55],[800,600,35],[640,480,35]]){
   frames.length=0;
   const first=new Promise(resolve=>frameResolve=resolve);
@@ -135,6 +140,7 @@ try{
   console.log('DYNAMIC FRAME METRICS',JSON.stringify(result));
   assert(frames.length>1);
  }
+ await cdp('Emulation.clearDeviceMetricsOverride');
  ws.close();ws=undefined;
  const shot=await dual.tool('take_screenshot',{pageId});
  assert(shot.content.some(x=>x.type==='image'));
