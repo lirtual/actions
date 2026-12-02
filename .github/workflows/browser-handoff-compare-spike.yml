@@ -1,0 +1,63 @@
+name: Browser handoff alternatives spike (synthetic only)
+on:
+  push:
+    branches: [experiment/ubuntu-browser-cache-20261202]
+    paths: [.github/workflows/browser-handoff-compare-spike.yml]
+permissions:
+  contents: read
+jobs:
+  cdp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install reviewed official MCP package
+        run: npm install --prefix "$RUNNER_TEMP/browser-spike-mcp" --no-audit --no-fund --no-save chrome-devtools-mcp@1.14.0
+      - name: Measure direct CDP synthetic input and dynamic screencast
+        run: node tests/browser_handoff_compare_spike.mjs "$RUNNER_TEMP/browser-spike-mcp/node_modules/.bin/chrome-devtools-mcp"
+      - name: Remove disposable npm package
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/browser-spike-mcp"
+  selkies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Inspect and start the exact pinned Chrome Session image without Tunnel
+        shell: bash
+        run: |
+          set -euo pipefail
+          image='lscr.io/linuxserver/chrome@sha256:49a019a04b8d38422609d3c586636293417f61886704d516b7d5233cb4bd0b12'
+          start=$SECONDS
+          docker pull "$image"
+          echo "Image acquisition seconds=$((SECONDS-start))"
+          docker image inspect "$image" --format 'Image bytes={{.Size}} build={{index .Config.Labels "build_version"}}'
+          start=$SECONDS
+          mkdir -p "$RUNNER_TEMP/chrome-compare"
+          docker run -d --name chrome-compare --shm-size 1g -p 127.0.0.1:3000:3000 -e START_DOCKER=false --mount "type=bind,source=$RUNNER_TEMP/chrome-compare,target=/config" "$image"
+          ready=false
+          for i in $(seq 1 45); do
+            if test "$(curl --silent --max-time 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/ || true)" = 200; then ready=true; break; fi
+            sleep 2
+          done
+          test "$ready" = true
+          echo "Container web readiness seconds=$((SECONDS-start))"
+          # Allow the default single application to start; do not inspect real data.
+          for i in $(seq 1 30); do
+            if docker exec chrome-compare ps -eo comm | grep -qx chrome; then break; fi
+            sleep 1
+          done
+          docker exec chrome-compare ps -eo comm | sort -u
+          echo "Actual frontend script names:"
+          curl --fail --silent http://127.0.0.1:3000/ | grep -oE 'src="[^"]+\.js[^"]*"' | head -10 || true
+          echo "Container process/resource snapshot:"
+          docker stats --no-stream --format 'CPU={{.CPUPerc}} Memory={{.MemUsage}} PIDs={{.PIDs}}' chrome-compare
+          echo "Capture, display and stream service evidence:"
+          docker exec chrome-compare sh -c 'ps -eo comm | grep -Ei "selkies|xvfb|xorg|wayland|labwc|openbox|nginx|pulse|python|chrome|pixelflux" | sort -u; ls -d /usr/share/selkies /usr/bin/selkies* /etc/s6-overlay/s6-rc.d/svc-* 2>/dev/null | head -35'
+          echo "Chrome Session GUI health PASS (not client-side streaming acceptance)"
+      - name: Remove isolated Chrome container and fixture
+        if: always()
+        run: |
+          docker rm -f chrome-compare 2>/dev/null || true
+          sudo rm -rf "$RUNNER_TEMP/chrome-compare"
