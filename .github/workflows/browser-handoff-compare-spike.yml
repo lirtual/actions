@@ -1,4 +1,4 @@
-name: CDP dynamic interaction follow-up (synthetic only)
+name: CDP pressed-button and fixture validation (synthetic only)
 on:
   push:
     branches: [experiment/ubuntu-browser-cache-20261202]
