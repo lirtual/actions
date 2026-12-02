@@ -47,7 +47,7 @@ async function pageIdFor(client,url){
 }
 const config=['--headless','--categoryPwa','--categoryExtensions','--categoryWebauthn','--no-usage-statistics','--no-performance-crux'];
 try{
- server=createServer((req,res)=>{res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fixture</title><style>body{margin:0}#entry{position:absolute;left:30px;top:20px;width:240px;height:32px}#drag{position:absolute;left:30px;top:70px;width:80px;height:40px;background:#29a}#canvas{position:absolute;top:130px;left:0}#bottom{height:2400px}</style><input id="entry"><div id="drag">drag</div><canvas id="canvas" width="800" height="440"></canvas><div id="bottom"></div><script>window.dragged=false;window.events=[];let d=document.getElementById("drag");for(const name of ["pointerdown","pointermove","pointerup","pointercancel"])document.addEventListener(name,e=>window.events.push([name,e.target.id,e.clientX,e.clientY,e.buttons]));d.onpointerdown=e=>d.setPointerCapture(e.pointerId);d.onpointerup=e=>window.dragged=e.clientX>150;const c=document.getElementById("canvas"),x=c.getContext("2d");let z=123456;const rnd=()=>{z=(1664525*z+1013904223)>>>0;return z>>>24};let im=x.createImageData(800,440);for(let i=0;i<im.data.length;i+=4){im.data[i]=rnd();im.data[i+1]=rnd();im.data[i+2]=rnd();im.data[i+3]=255}x.putImageData(im,0,0);window.timer=setInterval(()=>{x.fillStyle="rgb("+rnd()+","+rnd()+","+rnd()+")";x.fillRect(10,10,200,100)},100)</script>')});
+ server=createServer((req,res)=>{res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fixture</title><style>body{margin:0}#entry{position:absolute;left:30px;top:20px;width:240px;height:32px}#drag{position:absolute;left:30px;top:70px;width:80px;height:40px;background:#29a;touch-action:none;user-select:none}#canvas{position:absolute;top:130px;left:0}#bottom{height:2400px}</style><input id="entry"><div id="drag">drag</div><canvas id="canvas" width="800" height="440"></canvas><div id="bottom"></div><script>window.dragged=false;window.events=[];let d=document.getElementById("drag");for(const name of ["pointerdown","pointermove","pointerup","pointercancel","gotpointercapture","lostpointercapture"])document.addEventListener(name,e=>window.events.push([name,e.target.id,e.clientX,e.clientY,e.buttons,e.pointerId,e.pointerType]));window.capture=[];window.docDrag=false;let start=false;d.addEventListener("pointerdown",e=>{start=true;try{d.setPointerCapture(e.pointerId);window.capture.push(d.hasPointerCapture(e.pointerId))}catch(err){window.capture.push(String(err))}});d.addEventListener("pointerup",e=>window.dragged=e.clientX>150);document.addEventListener("pointerup",e=>{if(start){window.docDrag=e.clientX>150;start=false}});const c=document.getElementById("canvas"),x=c.getContext("2d");let z=123456;const rnd=()=>{z=(1664525*z+1013904223)>>>0;return z>>>24};let im=x.createImageData(800,440);for(let i=0;i<im.data.length;i+=4){im.data[i]=rnd();im.data[i+1]=rnd();im.data[i+2]=rnd();im.data[i+3]=255}x.putImageData(im,0,0);window.timer=setInterval(()=>{x.fillStyle="rgb("+rnd()+","+rnd()+","+rnd()+")";x.fillRect(10,10,200,100)},100)</script>')});
  server.listen(0,'127.0.0.1');await once(server,'listening');
  const url='http://127.0.0.1:'+server.address().port+'/';
  const baseline=await mcp([...config,'--userDataDir='+join(base,'baseline')]);
@@ -101,18 +101,26 @@ try{
  assert.equal(dragRect.hit,'drag');
  await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x:dragRect.x,y:dragRect.y,buttons:0});
  await cdp('Input.dispatchMouseEvent',{type:'mousePressed',x:dragRect.x,y:dragRect.y,button:'left',buttons:1,clickCount:1});
- for(let i=1;i<=5;i++){await delay(25);await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x:dragRect.x+30*i,y:dragRect.y,button:'none',buttons:1});}
+ for(let i=1;i<=5;i++){await delay(25);await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x:dragRect.x+30*i,y:dragRect.y,button:'left',buttons:1});}
  await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',x:dragRect.x+150,y:dragRect.y,button:'left',buttons:0,clickCount:1});
  await delay(100);
- const drag=(await cdp('Runtime.evaluate',{expression:'({dragged:window.dragged,events:window.events.slice(-20)})',returnByValue:true})).result.value;
+ const drag=(await cdp('Runtime.evaluate',{expression:'({dragged:window.dragged,docDrag:window.docDrag,capture:window.capture,events:window.events.slice(-20)})',returnByValue:true})).result.value;
  console.log('Synthetic drag result:',JSON.stringify(drag));
  const dragPassed=drag.dragged===true;
+ assert.equal(drag.docDrag,true,'document drag readback failed');
  await cdp('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:60,y:35}]});
  await cdp('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+ const touchSeen=(await cdp('Runtime.evaluate',{expression:"window.events.some(e=>e[0]==='pointerdown'&&e[6]==='touch')",returnByValue:true})).result.value;
+ assert.equal(touchSeen,true,'touch event not observed');
  await cdp('Input.dispatchMouseEvent',{type:'mouseWheel',x:500,y:300,deltaX:0,deltaY:500});
  await delay(400);
  assert((await cdp('Runtime.evaluate',{expression:'scrollY',returnByValue:true})).result.value>0);
  await cdp('Runtime.evaluate',{expression:'scrollTo(0,0)'});
+ await delay(150);
+ const fixture=(await cdp('Runtime.evaluate',{expression:"(()=>{const c=document.getElementById('canvas'),r=c.getBoundingClientRect(),x=c.getContext('2d');return {viewport:[innerWidth,innerHeight],scroll:scrollY,rect:[r.x,r.y,r.width,r.height],sample:Array.from(x.getImageData(300,300,4,1).data),timer:typeof window.timer,hit:document.elementFromPoint(400,300)?.id}})()",returnByValue:true}));
+ console.log('Synthetic canvas check:',JSON.stringify(fixture));
+ assert.equal(fixture.result.value.timer,'number');
+ assert(fixture.result.value.sample.some((v,i)=>i%4!==3&&v>0));
  const readback=await dual.tool('evaluate_script',{pageId,function:"() => document.getElementById('entry').value"});
  assert(JSON.stringify(readback).includes('handoff-中文-marker'));
  console.log('Mouse click, touch dispatch, wheel scroll, Chinese input and official read-back PASS; drag='+dragPassed);
@@ -146,7 +154,7 @@ try{
  let locked=true;for(let i=0;i<30;i++){try{await lstat(join(profile,'SingletonLock'));await delay(100)}catch(e){if(e.code==='ENOENT'){locked=false;break}throw e}}
  assert(!locked,'Profile still locked after normal close');
  console.log('CDP Browser.close released profile lock PASS');
- assert(dragPassed,'Drag did not reach fixture pointerup');
+ assert(dragPassed,'Captured pointer drag did not reach fixture pointerup');
 }finally{
  ws?.close();
  for(const p of clients){if(p.exitCode===null&&p.signalCode===null){const done=once(p,'exit');p.stdin.end();try{await bounded(done,'cleanup process',5000)}catch{p.kill('SIGTERM');try{await bounded(done,'cleanup termination',5000)}catch{p.kill('SIGKILL')}}}}
