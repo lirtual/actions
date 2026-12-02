@@ -1,4 +1,4 @@
-name: CDP pressed-button and fixture validation (synthetic only)
+name: CDP full-size frame bound validation (synthetic only)
 on:
   push:
     branches: [experiment/ubuntu-browser-cache-20261202]
