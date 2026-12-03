@@ -223,6 +223,27 @@ def main():
                 host_chrome(browser.profile,home,url+"?read=1","rca1119:manual,manual,manual:read")
                 assert clean_evidence(browser.profile)
                 print("Actual same-version host/container/host Cookie, LocalStorage, IndexedDB, GUI pixels and normal exits verified")
+                # Exercise the actual encrypted archive with real browser
+                # state, not only the small unit-test archive fixture.
+                import secrets
+                import session_browser_cache as cache
+                snapshot = Path(root)/"synthetic-cache"
+                snapshot.mkdir(mode=0o700)
+                recovered_root = Path(root)/"synthetic-next-run"
+                recovered_root.mkdir(mode=0o700)
+                recovered_profile = recovered_root/"browser-profile"
+                recovered_home = recovered_root/"browser-home"
+                recovered_home.mkdir(mode=0o700)
+                encrypted = snapshot/"profile.enc"
+                scope = cache.namespace("synthetic/fixture", "chrome")
+                with patch.dict(os.environ, {cache.KEY_ENV: secrets.token_hex(32)}):
+                    cache.save_closed_profile(browser.profile, encrypted, scope, "1119-1")
+                    assert cache.restore_profile(encrypted, recovered_profile, scope,
+                        cache.validate_browser_version) == "restored"
+                host_chrome(recovered_profile,recovered_home,url+"?read=1",
+                    "rca1119:manual,manual,manual:read")
+                assert clean_evidence(recovered_profile)
+                print("Actual encrypted Chrome Profile restore in a separate directory: all three markers verified")
             finally:
                 server.shutdown();thread.join(timeout=3)
                 assert gui("stop")=={"state":"absent"}
