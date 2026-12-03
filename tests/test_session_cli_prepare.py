@@ -27,9 +27,9 @@ class PreparationTests(unittest.TestCase):
                     self.assertTrue(launch < workflow.index("Restore encrypted browser Cache") <
                                     workflow.index("Join private Tailnet") < wait < auth)
                 else:
-                    self.assertTrue(auth < launch <
-                                    workflow.index("Configure Tailnet-only password SSH") <
-                                    workflow.index("Enable Windows RDP") < wait)
+                    self.assertTrue(launch < workflow.index("Join ephemeral Tailnet") < wait < auth)
+                self.assertIn("steps.cli_prepare.outputs.safe_to_activate", workflow[auth:ready])
+                self.assertLess(wait, workflow.index("secrets.GH_TOKEN"))
 
     def test_worker_receipt_and_credential_absence(self):
         for code in (0, 23):
@@ -49,7 +49,7 @@ class PreparationTests(unittest.TestCase):
                         'test "$1" = install || exit 98\n'
                         f'echo fixture complete\nexit {code}\n')
                 env = dict(os.environ, RUNNER_TEMP=directory, GH_TOKEN="synthetic",
-                           CLOUDFLARE_API_TOKEN="synthetic")
+                           CLOUDFLARE_API_TOKEN="synthetic", GITHUB_OUTPUT=str(root / "outputs"))
                 def run(mode):
                     return subprocess.run([sys.executable, str(script), mode], env=env,
                                           capture_output=True, text=True, timeout=20)
@@ -58,3 +58,4 @@ class PreparationTests(unittest.TestCase):
                 self.assertEqual(receipt.returncode, int(code != 0), receipt.stderr)
                 self.assertIn("fixture complete", receipt.stdout)
                 self.assertNotIn("synthetic", receipt.stdout)
+                self.assertEqual((root / "outputs").read_text(), "safe_to_activate=1\n")

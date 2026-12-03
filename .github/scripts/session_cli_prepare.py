@@ -17,6 +17,7 @@ def worker(state):
                if WINDOWS else ["bash", str(SCRIPT.with_name("session-cli-ubuntu.sh")), "install"])
     started = time.monotonic()
     status = 1
+    process = None
     try:
         process = subprocess.Popen(
             command, stdin=subprocess.DEVNULL,
@@ -39,9 +40,19 @@ def worker(state):
             process.wait(timeout=5)
     finally:
         print(f"Optional CLI preparation: {time.monotonic() - started:.1f}s", flush=True)
-        temporary = state / "status.tmp"
-        temporary.write_text(str(status), encoding="ascii")
-        temporary.replace(state / "status")
+        # A missing completion receipt is intentionally different from a known
+        # failure: do not activate credentials while installation may still run.
+        if process is None or process.poll() is not None:
+            temporary = state / "status.tmp"
+            temporary.write_text(str(status), encoding="ascii")
+            temporary.replace(state / "status")
+
+
+def mark_safe():
+    output = os.getenv("GITHUB_OUTPUT")
+    if output:
+        with open(output, "a", encoding="utf-8") as stream:
+            stream.write("safe_to_activate=1\n")
 
 
 def main():
@@ -70,6 +81,7 @@ def main():
     if mode == "wait":
         if not state.is_dir():
             print("Optional CLI preparation was not started")
+            mark_safe()
             return 1
         started = time.monotonic()
         while not (state / "status").exists():
@@ -77,7 +89,10 @@ def main():
                 print("Optional CLI preparation receipt missing")
                 return 1
             time.sleep(0.2)
-        print((state / "install.log").read_text(encoding="utf-8", errors="replace"), end="")
+        mark_safe()
+        log = state / "install.log"
+        if log.is_file():
+            print(log.read_text(encoding="utf-8", errors="replace"), end="")
         print(f"Optional CLI preparation remaining wait: {time.monotonic() - started:.1f}s")
         return 0 if (state / "status").read_text(encoding="ascii") == "0" else 1
     return 2

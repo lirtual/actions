@@ -125,10 +125,12 @@ jobs:
         shell: bash
         run: python3 .github/scripts/verify-tailnet-name.py
       - name: Await optional Ubuntu CLI installation
+        id: cli_prepare
         continue-on-error: true
         timeout-minutes: 3
         run: python3 .github/scripts/session_cli_prepare.py wait
       - name: Activate optional interactive Session CLI authentication
+        if: ${{ steps.cli_prepare.outputs.safe_to_activate == '1' }}
         continue-on-error: true
         timeout-minutes: 2
         shell: bash
