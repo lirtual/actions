@@ -140,6 +140,16 @@ jobs:
           # Verify no native login page/auth challenge survives.
           ! curl --silent --max-time 5 -D - -o /dev/null "http://127.0.0.1:$PORT/" | grep -Eiq '^www-authenticate:'
 
+      - name: Smoke fixed Ubuntu host Chrome display beside independent Chrome
+        if: ${{ matrix.service == 'chrome' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          before="$(docker inspect -f '{{.Id}}' session-chrome)"
+          python3 tests/smoke_ubuntu_browser_gui.py
+          test "$(docker inspect -f '{{.Id}}' session-chrome)" = "$before"
+          test "$(docker inspect -f '{{.State.Running}}' session-chrome)" = true
+
       - name: Verify independent Chrome never mounts shared Profile; smoke shared mode
         if: ${{ matrix.service == 'chrome' }}
         shell: bash

@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import tempfile
 import time
 import urllib.request
@@ -11,10 +12,19 @@ SCRIPT = Path(__file__).resolve().parents[1] / ".github/scripts/ubuntu_browser_g
 
 def main():
     with tempfile.TemporaryDirectory(prefix="gui-smoke-", dir=os.environ["RUNNER_TEMP"]) as root:
-        env = dict(os.environ, RUNNER_TEMP=root)
+        stage = Path(root) / "session-rca" / "browser-gui-tools"
+        stage.mkdir(parents=True, mode=0o700)
+        stage.parent.chmod(0o700)
+        for source in (SCRIPT, SCRIPT.with_name("start-chrome.sh")):
+            target = stage / source.name
+            shutil.copyfile(source, target)
+            target.chmod(0o600)
+        helper = stage / SCRIPT.name
+        # Match the fixed Session's clean managed preparation environment.
+        env = {"PATH": "/usr/bin:/bin", "RUNNER_TEMP": root}
         def gui(action):
-            result = subprocess.run(["python3", str(SCRIPT), action], env=env,
-                                    text=True, capture_output=True, timeout=240)
+            result = subprocess.run(["/usr/bin/python3", str(helper), action], env=env,
+                                    text=True, capture_output=True, timeout=300)
             assert result.returncode == 0, result.stderr
             return json.loads(result.stdout)
         assert gui("status") == {"state": "absent"}
@@ -25,7 +35,7 @@ def main():
             "--name", "session-ubuntu-browser-gui", "--entrypoint", "/bin/sleep", image, "60"], text=True).strip()
         try:
             for action in ("start", "stop", "status"):
-                result = subprocess.run(["python3", str(SCRIPT), action], env=env, text=True, capture_output=True)
+                result = subprocess.run(["/usr/bin/python3", str(helper), action], env=env, text=True, capture_output=True)
                 assert result.returncode != 0 and "ownership not confirmed" in result.stderr, result.stderr
             assert subprocess.check_output(["docker", "inspect", "-f", "{{.State.Running}}", foreign], text=True).strip() == "true"
         finally:
