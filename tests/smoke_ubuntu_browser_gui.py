@@ -1,5 +1,7 @@
 """Isolated real Docker/X11/host Chrome smoke; no external ingress or account."""
+import base64
 import json
+import socket
 import os
 from pathlib import Path
 import subprocess
@@ -9,6 +11,52 @@ import time
 import urllib.request
 
 SCRIPT = Path(__file__).resolve().parents[1] / ".github/scripts/ubuntu_browser_gui.py"
+
+def smoke_admission(gui, port):
+    def connect(expected):
+        sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        try:
+            key = base64.b64encode(os.urandom(16)).decode()
+            request = ("GET /websocket HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                       "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                       f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
+            sock.sendall(request.encode())
+            assert sock.recv(4096).startswith(f"HTTP/1.1 {expected}".encode())
+            if expected == 101:
+                return sock
+        except BaseException:
+            sock.close()
+            raise
+        sock.close()
+
+    def wait_state(expected):
+        end = time.monotonic() + 8
+        while gui("connection_state") != expected:
+            assert time.monotonic() < end, expected
+            time.sleep(.2)
+
+    assert gui("connection_state") == "clear"
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=4):
+        pass
+    assert gui("connection_state") == "clear"
+    assert gui("freeze") == "clear"
+    connect(403)
+    assert gui("release") == "clear"
+    with connect(101):
+        wait_state("busy")
+        assert gui("freeze") == "busy"
+        connect(403)
+        assert gui("connection_state") == "busy"
+        assert gui("release") == "clear"
+        assert gui("connection_state") == "busy"
+    wait_state("clear")
+    assert gui("freeze") == "clear"
+    connect(403)
+    assert gui("release") == "clear"
+    with connect(101):
+        pass
+    print("Actual GUI connection, freeze, existing connection preservation and release verified")
+
 
 def main():
     with tempfile.TemporaryDirectory(prefix="gui-smoke-", dir=os.environ["RUNNER_TEMP"]) as root:
@@ -78,6 +126,7 @@ def main():
                 time.sleep(.25)
             assert marker, "host Chrome not visible on the GUI's display"
             print("Same host Chrome title visible through CDP and the container's X11 display")
+            smoke_admission(gui, info["port"])
         finally:
             if browser and browser.poll() is None:
                 browser.terminate()

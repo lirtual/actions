@@ -228,6 +228,10 @@ def session_cache(mode):
             if not fresh or fresh["state"] != "idle" or exchange("verify-frozen") != "ready" or ssh_state(final=True) != "clear":
                 print("::warning::Browser Cache snapshot skipped: stop fence not confirmed")
                 return
+            from ubuntu_browser_gui import Display
+            if Display().status() != {"state": "absent"}:
+                print("::warning::Browser Cache snapshot skipped: GUI stop not confirmed")
+                return
         if not profile.is_dir():
             return
         marker = profile.with_suffix(".clean-close")

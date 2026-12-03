@@ -136,6 +136,94 @@ class Display:
             self.stop()
             raise
 
+    def connection_state(self):
+        info = self.container()
+        if info is None:
+            if self.owned_link():
+                raise ValueError("display socket remains")
+            return "clear"
+        if not info["State"]["Running"] or not self.owned_link():
+            raise ValueError("display ownership or readiness unknown")
+        # Only the pinned Selkies WS backend, not nginx HTTP or tunnel heartbeats.
+        backend = "( sport = :8082 )"
+        if not run("docker", "exec", info["Id"], "ss", "-H", "-ltn", backend, timeout=4):
+            raise ValueError("GUI backend listener unavailable")
+        established = run("docker", "exec", info["Id"], "ss", "-H", "-tn", "state", "established", backend, timeout=4)
+        return "busy" if established else "clear"
+
+    def workers(self, info):
+        rows = run("docker", "exec", info["Id"], "ps", "-eo", "pid,args", timeout=4)
+        return {int(line.split()[0]) for line in rows.splitlines()
+                if "nginx: worker process" in line and "shutting down" not in line
+                and line.split(None, 1)[1].startswith("nginx: worker process")}
+
+    def reload(self, info, config, expected):
+        old = self.workers(info)
+        if not old:
+            raise ValueError("nginx workers unavailable")
+        subprocess.run(["docker", "exec", "-i", info["Id"], "sh", "-c", "cat > /etc/nginx/sites-enabled/default"],
+                       input=config, text=True, capture_output=True, check=True, timeout=4)
+        run("docker", "exec", info["Id"], "nginx", "-t", timeout=4)
+        run("docker", "exec", info["Id"], "nginx", "-s", "reload", timeout=4)
+        port = self.port(info)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            current = self.workers(info)
+            try:
+                if current and not (old & current) and self.response(port, "/websocket") == expected:
+                    return
+            except (OSError, http.client.HTTPException):
+                pass
+            time.sleep(.1)
+        raise ValueError("GUI admission reload not confirmed")
+
+    def freeze(self):
+        info = self.container()
+        if info is None:
+            return self.connection_state()
+        backup = self.root / "nginx-before-freeze"
+        original = run("docker", "exec", info["Id"], "cat", "/etc/nginx/sites-enabled/default")
+        if backup.exists():
+            raise ValueError("previous GUI freeze must be released")
+        if original.count("location /websocket {") != 2 or original.count("http://127.0.0.1:8082;") != 2:
+            raise ValueError("unexpected pinned GUI routes")
+        backup.write_text(original, encoding="utf-8")
+        backup.chmod(0o600)
+        self.reload(info, original.replace("location /websocket {", "location /websocket { return 403;"), 403)
+        # An old worker can still be servicing an already accepted request.
+        # Until all old workers drain, do not assert a clear connection fence.
+        rows = run("docker", "exec", info["Id"], "ps", "-eo", "args=", timeout=4)
+        if any(line.startswith("nginx: worker process is shutting down") for line in rows.splitlines()):
+            return "busy"
+        return self.connection_state()
+
+    def release(self):
+        backup = self.root / "nginx-before-freeze"
+        if not backup.exists():
+            return "clear"
+        info = self.container()
+        if info is None:
+            raise ValueError("frozen display disappeared")
+        self.reload(info, backup.read_text(encoding="utf-8"), 426)
+        backup.unlink()
+        return "clear"
+
+    def access(self, directory):
+        # Only the RCA-owned service process invokes this after browser admission.
+        # The GUI stays loopback-only; no independent Workflow or credentials.
+        info = self.status()
+        if info["state"] != "ready":
+            raise ValueError("browser display not ready")
+        tools = self.root.parent / "browser-gui-tools"
+        if directory.parent != self.root.parent or not directory.name.startswith("browser-access-"):
+            raise ValueError("invalid browser access directory")
+        owner = (tools / "owner-email").read_text(encoding="utf-8")
+        os.execve("/usr/bin/bash", ["bash", str(tools / "start-tunnel.sh")], {
+            "PATH": "/usr/bin:/bin", "RUNNER_TEMP": str(directory),
+            "SESSION_SERVICE": "ubuntu-browser", "SESSION_BROWSER_GUI_PORT": str(info["port"]),
+            "OWNER_EMAIL": owner,
+        })
+
     def stop(self):
         info = self.container()
         if info is not None:
@@ -153,8 +241,11 @@ class Display:
 
 
 def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in ("start", "status", "stop"):
-        raise ValueError("expected start, status or stop")
+    if len(sys.argv) == 3 and sys.argv[1] == "access":
+        Display().access(Path(sys.argv[2]))
+        raise ValueError("browser access launch returned")
+    if len(sys.argv) != 2 or sys.argv[1] not in ("start", "status", "stop", "connection_state", "freeze", "release"):
+        raise ValueError("invalid display operation")
     display = Display()
     display.root.parent.mkdir(mode=0o700, exist_ok=True)
     lock = display.root.parent / "browser-gui.lock"
