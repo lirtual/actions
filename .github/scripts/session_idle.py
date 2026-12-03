@@ -217,7 +217,8 @@ def close_browser_access():
     while reply in ("closing", "starting", None) and time.monotonic() < deadline:
         time.sleep(.2)
         reply = exchange("browser-status")
-    return reply in ("closed", "failed")
+    # A failed ingress/close receipt alone is not evidence of normal browser shutdown.
+    return reply == "closed"
 
 
 class IdleRecoveryError(RuntimeError):
