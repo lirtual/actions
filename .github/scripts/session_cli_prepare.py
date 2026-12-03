@@ -18,6 +18,7 @@ def worker(state):
     started = time.monotonic()
     status = 1
     process = None
+    termination_confirmed = True
     try:
         process = subprocess.Popen(
             command, stdin=subprocess.DEVNULL,
@@ -28,13 +29,16 @@ def worker(state):
             status = process.wait(timeout=BUDGET)
         except subprocess.TimeoutExpired:
             print("Optional CLI preparation timed out", flush=True)
+            termination_confirmed = False
             if WINDOWS:
-                subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               timeout=5, check=False)
+                killed = subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        timeout=5, check=False)
+                termination_confirmed = killed.returncode == 0
             else:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
+                    termination_confirmed = True
                 except ProcessLookupError:
                     pass
             process.wait(timeout=5)
@@ -42,7 +46,7 @@ def worker(state):
         print(f"Optional CLI preparation: {time.monotonic() - started:.1f}s", flush=True)
         # A missing completion receipt is intentionally different from a known
         # failure: do not activate credentials while installation may still run.
-        if process is None or process.poll() is not None:
+        if process is None or (termination_confirmed and process.poll() is not None):
             temporary = state / "status.tmp"
             temporary.write_text(str(status), encoding="ascii")
             temporary.replace(state / "status")

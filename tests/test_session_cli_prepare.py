@@ -1,4 +1,5 @@
 """Check ordering, credential separation and cross-process completion receipts."""
+import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -6,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github/scripts/session_cli_prepare.py"
@@ -59,3 +61,17 @@ class PreparationTests(unittest.TestCase):
                 self.assertIn("fixture complete", receipt.stdout)
                 self.assertNotIn("synthetic", receipt.stdout)
                 self.assertEqual((root / "outputs").read_text(), "safe_to_activate=1\n")
+
+    def test_unknown_installer_does_not_authorize_credentials(self):
+        spec = importlib.util.spec_from_file_location("session_cli_prepare", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "session-cli-prepare").mkdir()
+            output = root / "outputs"
+            with patch.dict(os.environ, RUNNER_TEMP=directory, GITHUB_OUTPUT=str(output)), \
+                 patch.object(sys, "argv", [str(SCRIPT), "wait"]), \
+                 patch.object(module, "BUDGET", -13):
+                self.assertEqual(module.main(), 1)
+                self.assertFalse(output.exists())
