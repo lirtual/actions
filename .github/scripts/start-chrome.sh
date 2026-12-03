@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+image='lscr.io/linuxserver/chrome@sha256:49a019a04b8d38422609d3c586636293417f61886704d516b7d5233cb4bd0b12'
+if [[ "${1:-}" == image ]]; then
+  printf '%s\n' "$image"
+  exit 0
+fi
 # The Chrome GUI is bound to loopback; the OTP-protected Quick Tunnel is
 # its only externally accessible authentication boundary.
 # Reuse the original tsvc web-accessible Chrome image, pinned by immutable digest.
@@ -14,7 +19,6 @@ if [[ "${1:-}" != prepare ]]; then
   esac
 fi
 
-image='lscr.io/linuxserver/chrome@sha256:49a019a04b8d38422609d3c586636293417f61886704d516b7d5233cb4bd0b12'
 image_started=$SECONDS
 # Respect the digest-pinned local image; do not contact the registry if cached.
 if ! docker image inspect "$image" >/dev/null 2>&1; then
