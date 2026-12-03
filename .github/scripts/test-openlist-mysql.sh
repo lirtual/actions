@@ -120,7 +120,12 @@ if ! grep -Fq 'OpenList MySQL read-only preflight failed' "$tmp/partial-stderr";
   echo 'OpenList did not reject the partial schema during preflight' >&2
   exit 1
 fi
-partial_tables="$(docker exec sa-openlist-mysql-ci mysql -N -s --protocol=socket \
+partial_cat "$tmp/startup-metrics"
+for stage in 'OpenList config and MySQL preflight' 'OpenList pinned image acquisition' 'OpenList container launch' 'OpenList local HTTP readiness' 'OpenList admin login verification'; do
+  grep -Eq "^$stage: [0-9]+s$" "$tmp/startup-metrics"
+done
+
+tables="$(docker exec sa-openlist-mysql-ci mysql -N -s --protocol=socket \
   -u root --password=ci-temporary-root \
   -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='tenantdb' AND table_name LIKE 'x_%'")"
 if [[ "$partial_tables" != 1 ]]; then
@@ -132,7 +137,8 @@ docker exec sa-openlist-mysql-ci mysql --protocol=socket \
   -e 'DROP TABLE tenantdb.x_users' >/dev/null 2>&1
 rm -f "$RUNNER_TEMP/openlist-data/config.json" "$RUNNER_TEMP/openlist-data/database-ca.pem"
 echo 'Read-only schema guard rejected a partial x_users table'
-if ! bash .github/scripts/start-openlist.sh; then
+if ! bash .github/scripts/start-openlist.sh >"$tmp/startup-metrics" 2>&1; then
+  cat "$tmp/startup-metrics"
   # This diagnostic uses the CI-only dummy database/password and is never
   # enabled in the production Session workflow.
   echo 'CI-only OpenList bootstrap diagnostics:' >&2
