@@ -88,6 +88,7 @@ jobs:
         run: python .github/scripts/windows_cf_cache.py prepare
       - name: Restore only the exact Windows cf cache
         id: cf_restore
+        timeout-minutes: 1
         if: ${{ steps.cf_cache.outputs.enabled == '1' }}
         continue-on-error: true
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -124,11 +125,13 @@ jobs:
         run: python .github/scripts/session_cli_prepare.py wait
       - name: Stage independently verified Windows cf files for cache
         id: cf_stage
+        timeout-minutes: 1
         if: ${{ steps.cf_cache.outputs.enabled == '1' && steps.cf_restore.outputs.cache-hit != 'true' && steps.cli_prepare.outputs.safe_to_activate == '1' }}
         continue-on-error: true
         shell: pwsh
         run: python .github/scripts/windows_cf_cache.py stage
       - name: Save only verified Windows cf files before credential activation
+        timeout-minutes: 1
         if: ${{ steps.cf_stage.outputs.ready == '1' }}
         continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830

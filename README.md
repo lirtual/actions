@@ -62,6 +62,15 @@ activation, preserving SSH/RDP readiness. The installer receives no CLI credenti
 Ubuntu retains Chinese fonts and local Profile restore while its own managed
 Chrome remains supported.
 
+### OpenList startup
+
+The read-only schema guard performs both inspections over one verified TLS
+connection. Startup logs separate database preflight, image acquisition,
+container launch, local HTTP readiness and admin login verification. Local
+HTTP readiness is not sufficient for signed Ready: the existing administrator
+login and public Tunnel API checks remain required. No production database or
+container log payload is printed.
+
 Windows additionally restores an exact, Node-version-scoped cf CLI cache into a
 staging directory before the existing parallel installer. The installed file
 content digest is pinned in source, independently reproduced on fresh Runners
