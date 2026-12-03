@@ -79,11 +79,6 @@ jobs:
       - name: Claim approved physical GitHub Run
         shell: pwsh
         run: python .github/scripts/session_action.py claim
-      - name: Install optional pinned cf CLI without Secrets
-        continue-on-error: true
-        timeout-minutes: 2
-        shell: pwsh
-        run: ./.github/scripts/session-cli-windows.ps1 -Mode Install
       - name: Suppress Tailscale first-run onboarding on the disposable Runner
         shell: pwsh
         run: |
@@ -112,6 +107,10 @@ jobs:
           GIT_USER_NAME: ${{ vars.GIT_USER_NAME }}
           GIT_USER_EMAIL: ${{ vars.GIT_USER_EMAIL }}
         run: ./.github/scripts/session-cli-windows.ps1 -Mode Activate
+      - name: Begin optional pinned cf CLI installation without Secrets
+        continue-on-error: true
+        shell: pwsh
+        run: python .github/scripts/session_cli_prepare.py start
       - name: Configure Tailnet-only password SSH for the Windows Runner
         shell: pwsh
         env:
@@ -148,6 +147,11 @@ jobs:
             }
             Write-Output 'Pre-existing Windows Terminal window hidden without stopping its process'
           }
+      - name: Await optional pinned cf CLI installation
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: pwsh
+        run: python .github/scripts/session_cli_prepare.py wait
       - name: Signed Ready after private SSH and RDP are listening
         shell: pwsh
         run: python .github/scripts/session_action.py ready

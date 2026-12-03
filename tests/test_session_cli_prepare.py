@@ -1,0 +1,60 @@
+"""Check ordering, credential separation and cross-process completion receipts."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / ".github/scripts/session_cli_prepare.py"
+
+
+class PreparationTests(unittest.TestCase):
+    def test_workflow_order(self):
+        for name in ("ubuntu", "windows"):
+            with self.subTest(name=name):
+                workflow = (ROOT / ".github/workflows" / f"{name}.yml").read_text()
+                claim = workflow.index("session_action.py claim")
+                launch = workflow.index("session_cli_prepare.py start")
+                wait = workflow.index("session_cli_prepare.py wait")
+                ready = workflow.index("session_action.py ready")
+                self.assertTrue(claim < launch < wait < ready)
+                self.assertNotIn("secrets.", workflow[workflow.rindex("      - name:", 0, launch):launch])
+                auth = workflow.index("Activate optional interactive Session CLI authentication")
+                if name == "ubuntu":
+                    self.assertTrue(launch < workflow.index("Restore encrypted browser Cache") <
+                                    workflow.index("Join private Tailnet") < wait < auth)
+                else:
+                    self.assertTrue(auth < launch <
+                                    workflow.index("Configure Tailnet-only password SSH") <
+                                    workflow.index("Enable Windows RDP") < wait)
+
+    def test_worker_receipt_and_credential_absence(self):
+        for code in (0, 23):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                script = root / SCRIPT.name
+                shutil.copyfile(SCRIPT, script)
+                if os.name == "nt":
+                    (root / "session-cli-windows.ps1").write_text(
+                        "param([string]$Mode)\n"
+                        "if ($env:GH_TOKEN -or $env:CLOUDFLARE_API_TOKEN) { exit 99 }\n"
+                        "if ($Mode -ne 'Install') { exit 98 }\n"
+                        f"Write-Output 'fixture complete'\nexit {code}\n")
+                else:
+                    (root / "session-cli-ubuntu.sh").write_text(
+                        'test -z "$GH_TOKEN" && test -z "$CLOUDFLARE_API_TOKEN" || exit 99\n'
+                        'test "$1" = install || exit 98\n'
+                        f'echo fixture complete\nexit {code}\n')
+                env = dict(os.environ, RUNNER_TEMP=directory, GH_TOKEN="synthetic",
+                           CLOUDFLARE_API_TOKEN="synthetic")
+                def run(mode):
+                    return subprocess.run([sys.executable, str(script), mode], env=env,
+                                          capture_output=True, text=True, timeout=20)
+                self.assertEqual(run("start").returncode, 0)
+                receipt = run("wait")
+                self.assertEqual(receipt.returncode, int(code != 0), receipt.stderr)
+                self.assertIn("fixture complete", receipt.stdout)
+                self.assertNotIn("synthetic", receipt.stdout)
