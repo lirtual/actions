@@ -29,6 +29,23 @@ class ChromeStartupPreparationTests(unittest.TestCase):
             self.assertIn("status=23", tunnel.stderr)
             self.assertFalse((directory / "session-tunnel-url").exists())
 
+    def test_workers_start_concurrently_without_waiting_for_each_other(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            scripts = directory / ".github/scripts"
+            scripts.mkdir(parents=True)
+            # Both preparations must be admitted before either can finish.
+            for script, own, other in (("start-chrome.sh", "image", "tunnel"),
+                                       ("start-tunnel.sh", "tunnel", "image")):
+                (scripts / script).write_text(
+                    f'touch "$RUNNER_TEMP/{own}"\n'
+                    f'for i in $(seq 1 50); do test -f "$RUNNER_TEMP/{other}" && exit 0; sleep 0.1; done\nexit 1\n')
+            env = dict(os.environ, RUNNER_TEMP=root)
+            for args in (("launch",), ("wait", "image"), ("wait", "tunnel")):
+                result = subprocess.run(["bash", str(SCRIPT), *args], cwd=root, env=env,
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_workflow_preserves_claim_and_ready_order(self):
         workflow = (SCRIPT.parents[1] / "workflows/chrome.yml").read_text()
         markers = ["session_action.py claim", "prepare-chrome-startup.sh launch",

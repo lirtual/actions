@@ -7,11 +7,11 @@ startup_started=$SECONDS
 config="$RUNNER_TEMP/chrome-config"
 mode="${SESSION_BROWSER_PROFILE_MODE:-independent}"
 if [[ "${1:-}" != prepare ]]; then
-case "$mode" in
-  independent) mkdir -p "$config" ;;
-  shared) python3 .github/scripts/chrome_profile_session.py prepare ;;
-  *) echo 'Invalid Chrome Profile mode' >&2; exit 1 ;;
-esac
+  case "$mode" in
+    independent) mkdir -p "$config" ;;
+    shared) python3 .github/scripts/chrome_profile_session.py prepare ;;
+    *) echo 'Invalid Chrome Profile mode' >&2; exit 1 ;;
+  esac
 fi
 
 image='lscr.io/linuxserver/chrome@sha256:49a019a04b8d38422609d3c586636293417f61886704d516b7d5233cb4bd0b12'
