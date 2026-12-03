@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -31,12 +32,21 @@ class Display:
 
     def container(self):
         # An unsuccessful Docker query is Unknown, not proof of absence.
-        ids = run("docker", "ps", "-aq", "--no-trunc", "--filter", f"name=^/{NAME}$").splitlines()
+        def listed():
+            return run("docker", "ps", "-aq", "--no-trunc", "--filter", f"name=^/{NAME}$").splitlines()
+        ids = listed()
         if not ids:
             return None
         if len(ids) != 1:
             raise ValueError("ambiguous display container")
-        info, = json.loads(run("docker", "inspect", ids[0]))
+        try:
+            info, = json.loads(run("docker", "inspect", ids[0]))
+        except subprocess.CalledProcessError:
+            # --rm can remove the exact container between list and inspect.
+            # Only a successful fresh empty inventory proves absence.
+            if not listed():
+                return None
+            raise
         mounts = {m["Destination"]: m["Source"] for m in info["Mounts"]}
         if (info["Name"] != "/" + NAME or info["Config"]["Image"] != image()
                 or mounts != {"/config": str(self.root / "config"),
@@ -235,7 +245,10 @@ class Display:
                 time.sleep(.1)
         if self.owned_link():
             HOST_SOCKET.unlink()
-        if self.root.exists():
+        if os.path.lexists(self.root):
+            info = self.root.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                raise ValueError("display directory ownership not confirmed")
             shutil.rmtree(self.root)
         return self.status()
 
