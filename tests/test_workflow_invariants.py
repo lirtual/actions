@@ -178,7 +178,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
                     self.assertEqual(text.count("secrets.SESSION_SYSTEM_PASSWORD"), 1)
                 if name == "openlist":
                     self.assertIn("secrets.OPENLIST_DATABASE_URI", text[join:ready])
-                    self.assertIn("secrets.OPENLIST_DATABASE_CA", text[join:ready])
+                    self.assertNotIn("secrets.OPENLIST_DATABASE_CA", text[join:ready])
                     self.assertIn("openlist-db-config.py", (ROOT / ".github/scripts/start-openlist.sh").read_text())
                     self.assertNotIn("secrets.OPENLIST_DATABASE }}", text)
                 if name == "windows":
@@ -357,7 +357,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
 
     def test_ci_stages_keep_full_smoke_on_each_main_and_pr_only_tunnel(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
-        for job in ("smoke-linux-services", "smoke-openlist-mysql",
+        for job in ("smoke-linux-services", "smoke-openlist-postgres",
                     "smoke-download-network-isolation", "smoke-windows-prerequisites"):
             self.assertIn(f"  {job}:\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n", ci)
         self.assertIn("  push:\n    branches: [main]", ci)
@@ -470,49 +470,44 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertNotIn("AuthorizedKeysFile", text)
         self.assertNotIn("'AllowUsers sessionuser'", text)
 
-    def test_openlist_mysql_uri_modes_and_validation(self):
+    def test_openlist_postgres_uri_modes_and_validation(self):
         import runpy
-        parser = runpy.run_path(str(ROOT / ".github/scripts/openlist-db-config.py"))
-        parse = parser["parse_mysql_uri"]
-        base = "mysql://appuser:p%5Fass@db.example.invalid:18691/tenantdb?ssl-mode=REQUIRED"
+        from urllib.parse import parse_qs, unquote, urlsplit
+        parse = runpy.run_path(str(ROOT / ".github/scripts/openlist-db-config.py"))["parse_postgres_uri"]
+        base = "postgresql://appuser:p%40ss%3A%2F%3F%25@db.example.invalid:5432/tenantdb?sslmode=require&channel_binding=require"
         config = parse(base)
-        self.assertEqual(config["type"], "mysql")
+        self.assertEqual(config["type"], "postgres")
         self.assertEqual(config["host"], "db.example.invalid")
-        self.assertEqual(config["port"], 18691)
+        self.assertEqual(config["port"], 5432)
         self.assertEqual(config["name"], "tenantdb")
-        self.assertEqual(config["password"], "p_ass")
+        self.assertEqual(config["password"], "p@ss:/?%")
         self.assertEqual(config["table_prefix"], "x_")
-        self.assertEqual(config["ssl_mode"], "true")
-        verified = parse(base.replace("REQUIRED", "VERIFY_IDENTITY"))
-        self.assertEqual(verified["ssl_mode"], "true")
+        dsn = urlsplit(config["dsn"])
+        self.assertEqual(unquote(dsn.password), config["password"])
+        self.assertEqual(parse_qs(dsn.query), {"sslmode": ["verify-full"], "sslrootcert": ["system"],
+                         "channel_binding": ["require"], "connect_timeout": ["8"], "search_path": ["public"]})
+        self.assertEqual(parse(base.replace("sslmode=require", "sslmode=verify-full"))["dsn"], config["dsn"])
+        self.assertEqual(parse(base.split("?")[0])["dsn"], config["dsn"])
         for invalid in [
-            base.replace("REQUIRED", "DISABLED"),
-            base.replace("REQUIRED", "PREFERRED"),
-            base.replace("?ssl-mode=REQUIRED", ""),
-            base + "&extra=1",
-            base.replace("mysql://", "postgres://"),
+            base.replace("sslmode=require", "sslmode=disable"),
+            base.replace("channel_binding=require", "channel_binding=disable"),
+            base + "&search_path=other",
+            base + "&sslmode=require",
+            base + "&sslrootcert=/tmp/other",
+            base.replace("postgresql://", "mysql://"),
             base.replace("/tenantdb?", "/?"),
             base.replace("appuser", "user@injected"),
-            base.replace("p%5Fass", ""),
+            base.replace("p%40ss%3A%2F%3F%25", ""),
+            base.replace("p%40ss%3A%2F%3F%25", "p%0Ass"),
             base.replace("db.example.invalid", "bad host"),
+            base.replace("db.example.invalid", "db-pooler.example.invalid"),
+            base.replace(":5432/", ":0/"),
         ]:
             with self.subTest(uri=invalid):
                 with self.assertRaises(ValueError):
                     parse(invalid)
 
-    def test_aiven_ca_pem_bundle_validation(self):
-        import runpy
-        module = runpy.run_path(str(ROOT / ".github/scripts/openlist-db-config.py"))
-        validate_ca = module["validate_ca"]
-        ca = (ROOT / "tests/fixtures/test-ca.pem").read_text()
-        self.assertEqual(validate_ca(ca), ca)
-        self.assertEqual(validate_ca(ca + ca), ca + ca)
-        for invalid in ("", "not a PEM certificate", ca + "\\nsecret", ca.replace("CERTIFICATE", "PRIVATE KEY")):
-            with self.subTest(invalid=invalid[:30]):
-                with self.assertRaises(ValueError):
-                    validate_ca(invalid)
-
-    def test_openlist_mysql_uri_config_is_private_and_has_no_sqlite_fallback(self):
+    def test_openlist_postgres_uri_config_is_private_and_has_no_sqlite_fallback(self):
         import json
         import os
         import stat
@@ -524,57 +519,40 @@ class SessionWorkflowInvariants(unittest.TestCase):
             config_path = target / "config.json"
             env = dict(os.environ)
             env["RUNNER_TEMP"] = temp
-            env["OPENLIST_DATABASE_URI"] = "mysql://openlist:s3cret@mysql.example.invalid:18691/testdb?ssl-mode=REQUIRED"
-            ca = (ROOT / "tests/fixtures/test-ca.pem").read_text()
-            env["OPENLIST_DATABASE_CA"] = ca
+            env["OPENLIST_DATABASE_URI"] = "postgresql://openlist:s3cret@db.example.invalid:5432/testdb?sslmode=require"
             script = ROOT / ".github/scripts/openlist-db-config.py"
-            result = subprocess.run(
-                ["python", str(script), str(config_path)],
-                env=env, text=True, capture_output=True, timeout=10,
-            )
+            command = ["python", str(script), str(config_path)]
+            result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn("s3cret", result.stdout + result.stderr)
             if os.name != "nt":
                 self.assertEqual(stat.S_IMODE(config_path.stat().st_mode), 0o600)
             data = json.loads(config_path.read_text())
             self.assertEqual(data["database"]["name"], "testdb")
-            self.assertEqual(data["database"]["ssl_mode"], "true")
+            self.assertEqual(data["database"]["ssl_mode"], "verify-full")
             self.assertEqual(data["database"]["password"], "s3cret")
-            self.assertEqual(data["database"]["ssl_mode"], "true")
-            pem_path = target / "database-ca.pem"
-            self.assertEqual(pem_path.read_text(), ca)
-            if os.name != "nt":
-                self.assertEqual(stat.S_IMODE(pem_path.stat().st_mode), 0o600)
+            self.assertFalse((target / "database-ca.pem").exists())
             self.assertNotEqual(data["jwt_secret"], "")
-            result = subprocess.run(
-                ["python", str(script), str(config_path)],
-                env=env, text=True, capture_output=True, timeout=10,
-            )
+            result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=10)
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn("s3cret", result.stdout + result.stderr)
-            # A missing/invalid CA must fail without creating any secret files.
             config_path.unlink()
-            pem_path.unlink()
-            env["OPENLIST_DATABASE_CA"] = "not a PEM certificate"
-            rejected = subprocess.run(
-                ["python", str(script), str(config_path)],
-                env=env, text=True, capture_output=True, timeout=10,
-            )
+            env["OPENLIST_DATABASE_URI"] += "&sslmode=disable"
+            rejected = subprocess.run(command, env=env, text=True, capture_output=True, timeout=10)
             self.assertNotEqual(rejected.returncode, 0)
             self.assertNotIn("s3cret", rejected.stdout + rejected.stderr)
             self.assertFalse(config_path.exists())
-            self.assertFalse(pem_path.exists())
         start = (ROOT / ".github/scripts/start-openlist.sh").read_text()
         self.assertIn("OPENLIST_DATABASE_URI", start)
         self.assertIn("openlist-db-config.py", start)
         self.assertIn("openlist admin set", start)
-        self.assertIn("SSL_CERT_FILE=/opt/openlist/data/database-ca.pem", start)
-        self.assertIn("unset OPENLIST_DATABASE_URI OPENLIST_DATABASE_CA", start)
+        self.assertIn('PGSSLROOTCERT="system"', start)
+        self.assertIn("unset OPENLIST_DATABASE_URI", start)
         self.assertIn("OpenList admin password reset failed", start)
         self.assertNotIn("sqlite3", start)
         workflow = (ROOT / ".github/workflows/openlist.yml").read_text()
         self.assertIn("OPENLIST_DATABASE_URI: ${{ secrets.OPENLIST_DATABASE_URI }}", workflow)
-        self.assertIn("OPENLIST_DATABASE_CA: ${{ secrets.OPENLIST_DATABASE_CA }}", workflow)
+        self.assertNotIn("OPENLIST_DATABASE_CA", workflow)
         self.assertIn('rm -f "$RUNNER_TEMP/openlist-data/config.json"', workflow)
 
     def test_openlist_ready_requires_admin_authentication(self):
@@ -591,7 +569,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertEqual(startup.count('./openlist admin set'), 1)
         self.assertNotIn('./openlist admin >/dev/null', startup)
         self.assertIn('OpenList total local startup:', startup)
-        self.assertIn('OpenList config and MySQL preflight:', startup)
+        self.assertIn('OpenList config and PostgreSQL preflight:', startup)
         self.assertIn('OpenList pinned image acquisition:', startup)
         self.assertIn('docker image inspect "$image"', startup)
         self.assertIn('docker pull --quiet "$image"', startup)
@@ -626,7 +604,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
                         reset.index("Reset persistent OpenList"))
         self.assertIn("secrets.SESSION_SERVICE_PASSWORD", reset)
         self.assertIn("secrets.OPENLIST_DATABASE_URI", reset)
-        self.assertIn("secrets.OPENLIST_DATABASE_CA", reset)
+        self.assertNotIn("secrets.OPENLIST_DATABASE_CA", reset)
         self.assertIn("bash .github/scripts/start-openlist.sh --reset-admin", reset)
         self.assertIn("if: always()", reset)
         self.assertNotIn("id-token: write", reset)

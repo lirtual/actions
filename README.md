@@ -86,7 +86,7 @@ Chrome remains supported.
 
 The read-only schema guard retains two separate verified TLS queries after a
 production preflight failure. Logs distinguish fixed preflight reason codes and
-MySQL numeric error codes without printing connection details. Startup logs
+PostgreSQL SQLSTATE or bounded preflight failure reasons without printing connection details. Startup logs
 separate database preflight, image acquisition,
 container launch, local HTTP readiness and admin login verification. Local
 HTTP readiness is not sufficient for signed Ready: the existing administrator
@@ -107,4 +107,4 @@ Tunnel failure diagnostics use the same safe categories in production and CI.
 
 ### CI validation stages (Spec #1152)
 
-PRs retain static and protocol checks and the same-repository synthetic Quick Tunnel check. Every main push in the maintenance and actual executor repositories runs the existing real Linux services, OpenList/MySQL, download network isolation and Windows smoke checks. A maintenance-repository receipt cannot substitute for successful CI of the exact main SHA in the actual executor. Add targeted pre-merge verification when platform-specific risk warrants it. No CI run grants production dispatch or repository synchronization authority.
+PRs retain static and protocol checks and the same-repository synthetic Quick Tunnel check. Every main push in the maintenance and actual executor repositories runs the existing real Linux services, OpenList/PostgreSQL, download network isolation and Windows smoke checks. A maintenance-repository receipt cannot substitute for successful CI of the exact main SHA in the actual executor. Add targeted pre-merge verification when platform-specific risk warrants it. No CI run grants production dispatch or repository synchronization authority.

@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       confirm:
-        description: Type RESET_OPENLIST_ADMIN to update the persistent MySQL admin password from SESSION_SERVICE_PASSWORD
+        description: Type RESET_OPENLIST_ADMIN to update the persistent PostgreSQL admin password from SESSION_SERVICE_PASSWORD
         required: true
         type: string
 
@@ -40,7 +40,6 @@ jobs:
         env:
           SESSION_SERVICE_PASSWORD: ${{ secrets.SESSION_SERVICE_PASSWORD }}
           OPENLIST_DATABASE_URI: ${{ secrets.OPENLIST_DATABASE_URI }}
-          OPENLIST_DATABASE_CA: ${{ secrets.OPENLIST_DATABASE_CA }}
         run: bash .github/scripts/start-openlist.sh --reset-admin
       - name: Remove isolated recovery service and credentials
         if: always()
