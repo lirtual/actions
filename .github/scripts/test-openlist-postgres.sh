@@ -87,6 +87,15 @@ docker run --rm --user "$(id -u):$(id -g)" \
   -c './openlist admin set "$OPENLIST_ADMIN_PASSWORD"' >"$tmp/bootstrap.log" 2>&1
 test "$(count_tables)" = 8
 rm -f "$RUNNER_TEMP/openlist-data/config.json"
+# A table with a missing column is partial even if all eight names exist.
+db 'ALTER TABLE public.x_meta DROP COLUMN header'
+reject incomplete_table_columns
+test "$(db "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='x_meta' AND column_name='header'")" = 0
+db 'ALTER TABLE public.x_meta ADD COLUMN header text'
+db 'ALTER TABLE public.x_meta ALTER COLUMN header TYPE bigint USING NULL::bigint'
+reject incomplete_table_columns
+test "$(db "SELECT data_type FROM information_schema.columns WHERE table_schema='public' AND table_name='x_meta' AND column_name='header'")" = bigint
+db 'ALTER TABLE public.x_meta ALTER COLUMN header TYPE text USING header::text'
 db "UPDATE public.x_users SET role=0 WHERE username='admin'"
 reject missing_admin
 db "UPDATE public.x_users SET role=2 WHERE username='admin'"

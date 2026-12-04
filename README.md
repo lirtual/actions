@@ -84,9 +84,11 @@ Chrome remains supported.
 
 ### OpenList startup
 
-The read-only schema guard retains two separate verified TLS queries after a
-production preflight failure. Logs distinguish fixed preflight reason codes and
-PostgreSQL SQLSTATE or bounded preflight failure reasons without printing connection details. Startup logs
+Before launching OpenList, the read-only PostgreSQL guard uses verified TLS
+to check the expected relations and column types, existing administrator and
+nonempty settings.
+Logs report fixed preflight reason codes and available PostgreSQL SQLSTATE
+without printing connection details. Startup logs
 separate database preflight, image acquisition,
 container launch, local HTTP readiness and admin login verification. Local
 HTTP readiness is not sufficient for signed Ready: the existing administrator

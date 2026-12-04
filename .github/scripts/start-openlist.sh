@@ -27,8 +27,18 @@ import subprocess
 import sys
 from pathlib import Path
 
-expected = {"x_meta", "x_search_nodes", "x_setting_items", "x_sharing_dbs",
-            "x_ssh_public_keys", "x_storages", "x_task_items", "x_users"}
+# Column/type contract observed from the pinned OpenList native PostgreSQL schema.
+# Keep this in sync with the digest-pinned runtime when deliberately upgrading it.
+expected = {
+    "x_meta": "id:int8 path:text read_users:text read_users_sub:bool write_users:text write_users_sub:bool password:text p_sub:bool write:bool w_sub:bool hide:text h_sub:bool readme:text r_sub:bool header:text header_sub:bool",
+    "x_search_nodes": "parent:text name:text is_dir:bool size:int8",
+    "x_setting_items": "key:text value:text help:text type:text options:text group:int8 flag:int8 index:int8",
+    "x_sharing_dbs": "id:varchar files_raw:text expires:timestamptz pwd:text accessed:int8 max_accessed:int8 creator_id:int8 disabled:bool remark:text readme:text header:text order_by:text order_direction:text extract_folder:text",
+    "x_ssh_public_keys": "id:int8 user_id:int8 title:text fingerprint:text key_str:text added_time:timestamptz last_used_time:timestamptz",
+    "x_storages": "id:int8 mount_path:text order:int8 driver:text cache_expiration:int8 custom_cache_policies:text status:text addition:text remark:text modified:timestamptz disabled:bool disable_index:bool enable_sign:bool order_by:text order_direction:text extract_folder:text web_proxy:bool webdav_policy:text proxy_range:bool down_proxy_url:text disable_proxy_sign:bool",
+    "x_task_items": "key:text persist_data:text",
+    "x_users": "id:int8 username:text pwd_hash:text pwd_ts:int8 salt:text password:text base_path:text role:int8 disabled:bool permission:int4 otp_secret:text sso_id:text authn:text allow_ldap:bool",
+}
 try:
     cfg = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["database"]
     env = {k: os.environ[k] for k in ("PATH", "SSL_CERT_FILE", "SSL_CERT_DIR") if k in os.environ}
@@ -57,7 +67,13 @@ try:
     rows = json.loads(read("""
 SELECT coalesce(json_agg(row_to_json(q)), '[]'::json) FROM (
   SELECT c.relname AS name, c.relkind AS kind,
-    coalesce(i.relname, seq.relname, '') AS owner
+    coalesce(i.relname, seq.relname, '') AS owner,
+    CASE WHEN c.relkind='r' THEN ARRAY(
+      SELECT a.attname || ':' || t.typname
+      FROM pg_attribute a JOIN pg_type t ON t.oid=a.atttypid
+      WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+        AND t.typnamespace='pg_catalog'::regnamespace
+    ) END AS columns
   FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
   LEFT JOIN pg_index ix ON ix.indexrelid=c.oid
   LEFT JOIN pg_class i ON i.oid=ix.indrelid AND i.relnamespace=n.oid
@@ -78,15 +94,19 @@ SELECT coalesce(json_agg(row_to_json(q)), '[]'::json) FROM (
             pass
         else:
             raise ValueError("unexpected_objects")
-    if tables != expected:
+    if tables != set(expected):
         raise ValueError("empty_or_incomplete_schema")
+    for row in rows:
+        if row["kind"] == "r" and set(row["columns"]) != set(expected[row["name"]].split()):
+            raise ValueError("incomplete_table_columns")
     if read("SELECT count(*) FROM public.x_users WHERE username='admin' AND role=2") != "1":
         raise ValueError("missing_admin")
     if read("SELECT EXISTS (SELECT 1 FROM public.x_setting_items)") != "t":
         raise ValueError("empty_settings")
 except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.TimeoutExpired) as exc:
     known = {"tls_verification_failed", "database_client_failed", "schema_object_limit",
-             "unexpected_objects", "empty_or_incomplete_schema", "missing_admin", "empty_settings"}
+             "unexpected_objects", "empty_or_incomplete_schema", "incomplete_table_columns",
+             "missing_admin", "empty_settings"}
     reason = ("database_client_timeout" if isinstance(exc, subprocess.TimeoutExpired) else
               "database_client_os_error" if isinstance(exc, OSError) else
               str(exc) if isinstance(exc, ValueError) and str(exc) in known else
