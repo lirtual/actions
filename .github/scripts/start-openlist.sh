@@ -47,7 +47,8 @@ try:
     initialize_empty = sys.argv[2] == "true"
     if initialize_empty and (not os.environ.get("OPENLIST_INIT_EXPECTED_HOST")
             or cfg["host"] != os.environ["OPENLIST_INIT_EXPECTED_HOST"]
-            or cfg["name"] != "openlist" or cfg["user"] != "openlist" or cfg["port"] != 5432):
+            or cfg["name"] != "openlist" or cfg["user"] != "openlist"
+            or str(cfg["port"]) != os.environ.get("OPENLIST_INIT_EXPECTED_PORT", "5432")):
         raise ValueError("unexpected_init_target")
     env = {k: os.environ[k] for k in ("PATH", "SSL_CERT_FILE", "SSL_CERT_DIR") if k in os.environ}
     env.update(HOME=os.environ["RUNNER_TEMP"], PGHOST=cfg["host"],

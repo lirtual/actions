@@ -66,6 +66,7 @@ reject empty_or_incomplete_schema
 reject empty_or_incomplete_schema --reset-admin
 reject unexpected_init_target --initialize-empty
 export OPENLIST_INIT_EXPECTED_HOST="$gateway"
+export OPENLIST_INIT_EXPECTED_PORT=5437
 test "$(count_tables)" = 0
 db 'CREATE TABLE public.unrelated_ci_guard (id int)'
 reject initialization_requires_empty_schema --initialize-empty
