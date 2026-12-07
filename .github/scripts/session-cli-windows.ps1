@@ -84,6 +84,8 @@ switch ($Mode) {
         Protect-Directory $Auth
         try {
             python (Join-Path $PSScriptRoot 'session_rclone.py') activate
+        } catch {
+            Write-Output 'Optional rclone activation unavailable'
         } finally {
             Remove-Item Env:RCLONE_CONFIG_CONTENT -ErrorAction SilentlyContinue
         }
