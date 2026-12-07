@@ -13,17 +13,26 @@ end='# session-actions login end'
 rclone_helper="$(dirname "$0")/session_rclone.py"
 
 activate_rclone() {
+    rm -f "$state/rclone-env.bash"
     python3 "$rclone_helper" activate || true
     unset RCLONE_CONFIG_CONTENT
+    # Expose only verified executable bytes, even if config is absent.
+    if ! python3 "$rclone_helper" verify; then return 0; fi
+    mkdir -p "$state"
+    chmod 700 "$state"
+    cat > "$state/rclone-env.bash" <<'PROFILE'
+export PATH="$HOME/.local/session-actions/rclone:$PATH"
+if [[ -f "$HOME/.config/session-actions/rclone/rclone.conf" ]]; then
+  export RCLONE_CONFIG="$HOME/.config/session-actions/rclone/rclone.conf"
+fi
+PROFILE
+    chmod 600 "$state/rclone-env.bash"
     touch "$profile"
     if ! grep -Fxq '# session-actions rclone begin' "$profile"; then
       cat >> "$profile" <<'PROFILE'
 # session-actions rclone begin
-if [[ -x "$HOME/.local/session-actions/rclone/rclone" ]]; then
-  export PATH="$HOME/.local/session-actions/rclone:$PATH"
-fi
-if [[ ( "${GITHUB_ACTIONS:-}" != true || "${SESSION_ACTION_RCA:-}" == "1" || "${SESSION_ACTION_CODE_SERVER:-}" == "1" ) && -f "$HOME/.config/session-actions/rclone.conf" ]]; then
-  export RCLONE_CONFIG="$HOME/.config/session-actions/rclone.conf"
+if [[ ( "${GITHUB_ACTIONS:-}" != true || "${SESSION_ACTION_RCA:-}" == "1" || "${SESSION_ACTION_CODE_SERVER:-}" == "1" ) && -f "$HOME/.config/session-actions/rclone-env.bash" ]]; then
+  . "$HOME/.config/session-actions/rclone-env.bash"
 fi
 # session-actions rclone end
 PROFILE
@@ -113,13 +122,8 @@ case "${1:-}" in
 if [[ "${SESSION_ACTION_RCA:-}" == "1" && -f "$HOME/.config/session-actions/credentials.bash" ]]; then
   . "$HOME/.config/session-actions/credentials.bash"
 fi
-if [[ "${SESSION_ACTION_RCA:-}" == "1" ]]; then
-  if [[ -x "$HOME/.local/session-actions/rclone/rclone" ]]; then
-    export PATH="$HOME/.local/session-actions/rclone:$PATH"
-  fi
-  if [[ -f "$HOME/.config/session-actions/rclone.conf" ]]; then
-    export RCLONE_CONFIG="$HOME/.config/session-actions/rclone.conf"
-  fi
+if [[ "${SESSION_ACTION_RCA:-}" == "1" && -f "$HOME/.config/session-actions/rclone-env.bash" ]]; then
+  . "$HOME/.config/session-actions/rclone-env.bash"
 fi
 PROFILE
     chmod 600 "$rca_env"
@@ -159,7 +163,9 @@ PROFILE
     if [[ -f "$profile" ]]; then
       sed -i '/^# session-actions login begin$/,/^# session-actions login end$/d; /^# session-actions rclone begin$/,/^# session-actions rclone end$/d' "$profile"
     fi
-    rm -f "$state/credentials.bash" "$state/rclone.conf" "$rca_env" "$rca_shell"
+    rm -f "$state/credentials.bash" "$state/rclone-env.bash" "$rca_env" "$rca_shell"
+    # Token refresh may leave temporary files or old configuration backups.
+    rm -rf -- "$state/rclone"
     rmdir "$state" 2>/dev/null || true
     echo 'Ubuntu Session CLI credential material removed'
     ;;

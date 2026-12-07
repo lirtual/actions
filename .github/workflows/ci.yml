@@ -678,6 +678,24 @@ jobs:
           GIT_USER_EMAIL: spec-ci@example.invalid
         run: |
           $Script = './.github/scripts/session-cli-windows.ps1'
+          $Binary = Join-Path $HOME '.session-actions/rclone/rclone.exe'
+          $SavedBinary = "$Binary.verified-ci"
+          $ConfigContent = $env:RCLONE_CONFIG_CONTENT
+          if (-not (Test-Path -LiteralPath $Binary)) { throw 'Pinned rclone binary missing' }
+          Move-Item -LiteralPath $Binary -Destination $SavedBinary
+          try {
+            [IO.File]::WriteAllText($Binary, 'untrusted fixture')
+            & $Script -Mode Activate
+            if (Test-Path (Join-Path $HOME '.session-actions/auth/rclone.conf')) { throw 'Unverified binary received config' }
+            if ((Get-Content $PROFILE.CurrentUserAllHosts -Raw).Contains('rclone.exe')) { throw 'Unverified binary exposed in PowerShell profile' }
+            $LegacyProfile = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\profile.ps1'
+            if ((Get-Content $LegacyProfile -Raw).Contains('rclone.exe')) { throw 'Unverified binary exposed in legacy profile' }
+          } finally {
+            Remove-Item -LiteralPath $Binary -Force
+            Move-Item -LiteralPath $SavedBinary -Destination $Binary
+            & $Script -Mode Cleanup
+            $env:RCLONE_CONFIG_CONTENT = $ConfigContent
+          }
           try {
             & $Script -Mode Activate
             if (-not (Test-Path (Join-Path $HOME '.session-actions/auth/github.token'))) {

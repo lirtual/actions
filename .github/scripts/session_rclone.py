@@ -17,6 +17,11 @@ DIGESTS = {
     "linux": "349ac8fba6ff65d6247043f1750cdcb518ec5d500ef91463a10d37c0ccdf3702",
     "windows": "8a9db2bad1dc79a65b3348fd857069598e2aab7cf4d118b77b1df23055aff818",
 }
+# Executable SHA-256 extracted from the independently verified Release archives.
+BINARY_DIGESTS = {
+    "linux": "ed7ab1f17876bb006c3df3949a3044959671afd9112362dacaa5dd1647735bc1",
+    "windows": "41eab3e118d264920b62c3327966c5ece0dc4dd715ee617d9e30450d8ead95a4",
+}
 MAX_BYTES = 128 * 1024 * 1024
 WINDOWS = os.name == "nt"
 
@@ -27,7 +32,30 @@ def paths():
         root = home / ".session-actions"
         return root / "rclone" / "rclone.exe", root / "auth" / "rclone.conf"
     return (home / ".local" / "session-actions" / "rclone" / "rclone",
-            home / ".config" / "session-actions" / "rclone.conf")
+            home / ".config" / "session-actions" / "rclone" / "rclone.conf")
+
+
+def binary_matches(binary, system):
+    try:
+        if binary.is_symlink() or not binary.is_file() or not 0 < binary.stat().st_size <= MAX_BYTES:
+            return False
+        with binary.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest() == BINARY_DIGESTS[system]
+    except OSError:
+        return False
+
+
+def platform_name():
+    if platform.machine().lower() not in ("amd64", "x86_64"):
+        raise ValueError("unsupported architecture")
+    return "windows" if WINDOWS else "linux"
+
+
+def verify_version(binary):
+    result = subprocess.run([str(binary), "version"], stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=5, check=True, text=True)
+    if result.stdout.splitlines()[0] != f"rclone v{VERSION}":
+        raise ValueError("binary version")
 
 
 def verified_binary(archive, target, system):
@@ -45,15 +73,18 @@ def verified_binary(archive, target, system):
         with zipped.open(info) as source, target.open("xb") as output:
             shutil.copyfileobj(source, output)
     target.chmod(0o700)
-    with target.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+    if not binary_matches(target, system):
+        target.unlink(missing_ok=True)
+        raise ValueError("binary integrity")
 
 
 def install():
-    system = "windows" if WINDOWS else "linux"
-    if platform.machine().lower() not in ("amd64", "x86_64"):
-        raise ValueError("unsupported architecture")
+    system = platform_name()
     binary, _ = paths()
+    if binary_matches(binary, system):
+        verify_version(binary)
+        print("Verified existing rclone CLI reused")
+        return
     binary.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=binary.parent) as temporary:
         folder = Path(temporary)
@@ -74,23 +105,9 @@ def install():
                     raise ValueError("archive size")
                 output.write(chunk)
         candidate = folder / binary.name
-        expected = verified_binary(archive, candidate, system)
-        # Verify an existing Session binary against the verified archive.
-        # Never select an unverified binary from the system PATH.
-        same = False
-        if binary.is_file():
-            with binary.open("rb") as stream:
-                same = hashlib.file_digest(stream, "sha256").hexdigest() == expected
-        if not same:
-            candidate.replace(binary)
-        try:
-            result = subprocess.run([str(binary), "version"], capture_output=True,
-                                    timeout=5, check=True, text=True)
-            if result.stdout.splitlines()[0] != f"rclone v{VERSION}":
-                raise ValueError("binary version")
-        except Exception:
-            binary.unlink(missing_ok=True)
-            raise
+        verified_binary(archive, candidate, system)
+        verify_version(candidate)
+        candidate.replace(binary)
     print("Pinned rclone CLI installed")
 
 
@@ -98,12 +115,15 @@ def activate():
     binary, config = paths()
     content = os.environ.pop("RCLONE_CONFIG_CONTENT", "")
     config.unlink(missing_ok=True)
-    if not content or not binary.is_file():
+    # A safe installer exit does not establish trusted executable bytes.
+    if not content or not binary_matches(binary, platform_name()):
         print("Optional rclone configuration unavailable")
         return 1
     # Windows auth directory must already be ACL-protected by the caller.
     if not WINDOWS:
-        config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        config.parent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        config.parent.parent.chmod(0o700)
+        config.parent.mkdir(mode=0o700, exist_ok=True)
         config.parent.chmod(0o700)
     try:
         fd = os.open(config, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -136,6 +156,8 @@ def main():
             return 0
         if sys.argv[1:] == ["activate"]:
             return activate()
+        if sys.argv[1:] == ["verify"]:
+            return 0 if binary_matches(paths()[0], platform_name()) else 1
         return 2
     except Exception:
         print("Optional rclone operation unavailable")

@@ -1,4 +1,5 @@
 """Spec #93: supported terminal boundary checks using synthetic credentials."""
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -173,12 +174,31 @@ class UbuntuLoginShell(unittest.TestCase):
             tool.parent.mkdir(parents=True)
             tool.write_text("#!/bin/sh\nprintf 'fixture:\\n'\n")
             tool.chmod(0o700)
-            config = home / ".config/session-actions/rclone.conf"
+            config = home / ".config/session-actions/rclone/rclone.conf"
             content = "[fixture]\ntype = local\n# synthetic-rclone-secret\n"
             clean = dict(self.clean_env(), HOME=temp)
+            # The production digest rejects the fixture; it must not receive
+            # a config or appear in the managed terminal PATH.
+            subprocess.run(["bash", str(SCRIPT), "activate-rclone"], check=True,
+                           env=dict(clean, RCLONE_CONFIG_CONTENT=content), capture_output=True)
+            self.assertFalse(config.exists())
+            result = self.run_shell(dict(clean, GITHUB_ACTIONS="false"),
+                                    'test -z "$RCLONE_CONFIG" && test "$(command -v rclone)" != "$HOME/.local/session-actions/rclone/rclone"')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            # Change only the pinned digest in a test-local copy, allowing the
+            # synthetic executable to exercise the real activation/cleanup code.
+            fixture_scripts = home / "scripts"
+            fixture_scripts.mkdir()
+            fixture_script = fixture_scripts / SCRIPT.name
+            shutil.copyfile(SCRIPT, fixture_script)
+            helper = SCRIPT.with_name("session_rclone.py").read_text()
+            pinned = "ed7ab1f17876bb006c3df3949a3044959671afd9112362dacaa5dd1647735bc1"
+            self.assertIn(pinned, helper)
+            (fixture_scripts / "session_rclone.py").write_text(
+                helper.replace(pinned, hashlib.sha256(tool.read_bytes()).hexdigest()))
             for mode in ("activate-rclone", "activate"):
                 with self.subTest(mode=mode):
-                    subprocess.run(["bash", str(SCRIPT), mode], check=True,
+                    subprocess.run(["bash", str(fixture_script), mode], check=True,
                                    env=dict(clean, RCLONE_CONFIG_CONTENT=content),
                                    capture_output=True)
                     self.assertEqual(config.read_text(), content)
@@ -192,9 +212,12 @@ class UbuntuLoginShell(unittest.TestCase):
                     result = self.run_shell(dict(clean, GITHUB_ACTIONS="true"),
                                             'test -z "$RCLONE_CONFIG" && test -z "$RCLONE_CONFIG_CONTENT"')
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    subprocess.run(["bash", str(SCRIPT), "cleanup"], check=True,
+                    self.assertEqual(config.parent.stat().st_mode & 0o777, 0o700)
+                    (config.parent / "rclone.conf.old").write_text(content)
+                    (config.parent / "rclone.conf12345").write_text(content)
+                    subprocess.run(["bash", str(fixture_script), "cleanup"], check=True,
                                    env=clean, capture_output=True)
-                    self.assertFalse(config.exists())
+                    self.assertFalse(config.parent.exists())
                     self.assertNotIn("session-actions", (home / ".bashrc").read_text())
 
     def test_missing_credentials_never_fall_back_to_inferred_git_identity(self):

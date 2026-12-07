@@ -82,12 +82,19 @@ switch ($Mode) {
     'Activate' {
         Protect-Directory $Root
         Protect-Directory $Auth
+        $RcloneVerified = $false
         try {
             python (Join-Path $PSScriptRoot 'session_rclone.py') activate
         } catch {
             Write-Output 'Optional rclone activation unavailable'
         } finally {
             Remove-Item Env:RCLONE_CONFIG_CONTENT -ErrorAction SilentlyContinue
+        }
+        try {
+            python (Join-Path $PSScriptRoot 'session_rclone.py') verify
+            $RcloneVerified = $LASTEXITCODE -eq 0
+        } catch {
+            Write-Output 'Optional rclone verification unavailable'
         }
         & git config --global user.useConfigOnly true
         if ($env:GIT_USER_NAME) { & git config --global user.name $env:GIT_USER_NAME }
@@ -138,6 +145,18 @@ if ($env:GITHUB_ACTIONS -ne 'true') {
         }
     }
 }
+# session-actions rclone placeholder
+$cfBin = Join-Path $sessionRoot 'npm'
+if (Test-Path -LiteralPath (Join-Path $cfBin 'cf.cmd')) {
+    $env:PATH = "$cfBin;$env:PATH"
+}
+# session-actions login end
+'@
+        $RcloneHook = ''
+        if ($RcloneVerified) {
+            $RcloneHook = @'
+$sessionRoot = Join-Path $HOME '.session-actions'
+$sessionAuth = Join-Path $sessionRoot 'auth'
 $rcloneBin = Join-Path $sessionRoot 'rclone'
 if (Test-Path -LiteralPath (Join-Path $rcloneBin 'rclone.exe')) {
     $env:PATH = "$rcloneBin;$env:PATH"
@@ -146,30 +165,16 @@ $rcloneFile = Join-Path $sessionAuth 'rclone.conf'
 if ($env:GITHUB_ACTIONS -ne 'true' -and (Test-Path -LiteralPath $rcloneFile)) {
     $env:RCLONE_CONFIG = $rcloneFile
 }
-$cfBin = Join-Path $sessionRoot 'npm'
-if (Test-Path -LiteralPath (Join-Path $cfBin 'cf.cmd')) {
-    $env:PATH = "$cfBin;$env:PATH"
-}
-# session-actions login end
 '@
+        }
+        $Hook = $Hook.Replace('# session-actions rclone placeholder', $RcloneHook)
         [IO.File]::AppendAllText($ProfilePath, [Environment]::NewLine + $Hook + [Environment]::NewLine, $Encoding)
 
         # RDP can also launch Windows PowerShell 5.1; expose only rclone there.
         if ($LegacyProfile -ne $ProfilePath) {
             New-Item -ItemType Directory -Path (Split-Path -Parent $LegacyProfile) -Force | Out-Null
             Remove-ProfileHook $LegacyProfile
-            $LegacyHook = @'
-# session-actions login begin
-$rcloneBin = Join-Path $HOME '.session-actions\rclone'
-if (Test-Path -LiteralPath (Join-Path $rcloneBin 'rclone.exe')) {
-    $env:PATH = "$rcloneBin;$env:PATH"
-}
-$rcloneFile = Join-Path $HOME '.session-actions\auth\rclone.conf'
-if ($env:GITHUB_ACTIONS -ne 'true' -and (Test-Path -LiteralPath $rcloneFile)) {
-    $env:RCLONE_CONFIG = $rcloneFile
-}
-# session-actions login end
-'@
+            $LegacyHook = "# session-actions login begin" + [Environment]::NewLine + $RcloneHook + [Environment]::NewLine + "# session-actions login end"
             [IO.File]::AppendAllText($LegacyProfile, [Environment]::NewLine + $LegacyHook + [Environment]::NewLine, $Encoding)
         }
 

@@ -49,8 +49,12 @@ class RcloneTests(unittest.TestCase):
             self.assertFalse(target.exists())
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             with patch.dict(rclone.DIGESTS, linux=digest):
-                self.assertEqual(rclone.verified_binary(archive, target, "linux"),
-                                 hashlib.sha256(b"fixture").hexdigest())
+                with self.assertRaises(ValueError):
+                    rclone.verified_binary(archive, target, "linux")
+                self.assertFalse(target.exists())
+                with patch.dict(rclone.BINARY_DIGESTS, linux=hashlib.sha256(b"fixture").hexdigest()):
+                    rclone.verified_binary(archive, target, "linux")
+                    self.assertTrue(rclone.binary_matches(target, "linux"))
             self.assertFalse((root / "escape").exists())
 
     @unittest.skipUnless(os.name == "posix", "Linux config permissions")
@@ -60,9 +64,10 @@ class RcloneTests(unittest.TestCase):
             binary = root / "rclone"
             binary.write_text("#!/bin/sh\nprintf 'fixture:\\n'\n")
             binary.chmod(0o700)
-            config = root / "auth" / "rclone.conf"
+            config = root / "auth" / "rclone" / "rclone.conf"
             content = "[fixture]\ntype = local\n"
-            with patch.object(rclone, "paths", return_value=(binary, config)):
+            with patch.object(rclone, "paths", return_value=(binary, config)), \
+                 patch.dict(rclone.BINARY_DIGESTS, linux=hashlib.sha256(binary.read_bytes()).hexdigest()):
                 with patch.dict(os.environ, RCLONE_CONFIG_CONTENT=content):
                     self.assertEqual(rclone.activate(), 0)
                     self.assertNotIn("RCLONE_CONFIG_CONTENT", os.environ)
@@ -72,6 +77,34 @@ class RcloneTests(unittest.TestCase):
                 with patch.dict(os.environ, RCLONE_CONFIG_CONTENT=""):
                     self.assertEqual(rclone.activate(), 1)
                 self.assertFalse(config.exists())
+
+    def test_invalid_existing_binary_never_receives_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / ("rclone.exe" if rclone.WINDOWS else "rclone")
+            binary.write_bytes(b"untrusted executable")
+            config = root / "auth" / "rclone.conf"
+            config.parent.mkdir()
+            config.write_text("stale")
+            with patch.object(rclone, "paths", return_value=(binary, config)), \
+                 patch.dict(os.environ, RCLONE_CONFIG_CONTENT="synthetic-secret"), \
+                 patch.object(rclone.subprocess, "run") as execute:
+                self.assertEqual(rclone.activate(), 1)
+                execute.assert_not_called()
+            self.assertFalse(config.exists())
+
+    def test_verified_binary_reused_without_download(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "rclone"
+            binary.write_bytes(b"verified fixture")
+            with patch.object(rclone, "paths", return_value=(binary, root / "config")), \
+                 patch.dict(rclone.BINARY_DIGESTS, {rclone.platform_name(): hashlib.sha256(binary.read_bytes()).hexdigest()}), \
+                 patch.object(rclone, "verify_version") as version, \
+                 patch.object(rclone.urllib.request, "urlopen") as download:
+                rclone.install()
+                version.assert_called_once_with(binary)
+                download.assert_not_called()
 
 
 if __name__ == "__main__":
