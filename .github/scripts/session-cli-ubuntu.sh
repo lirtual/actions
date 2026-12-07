@@ -10,6 +10,42 @@ rca_env="$state/rca-env.bash"
 rca_shell="$state/rca-shell"
 begin='# session-actions login begin'
 end='# session-actions login end'
+rclone_helper="$(dirname "$0")/session_rclone.py"
+
+activate_rclone() {
+    rm -f "$state/rclone-env.bash" || return 1
+    python3 "$rclone_helper" activate || true
+    unset RCLONE_CONFIG_CONTENT
+    # Expose only verified executable bytes, even if config is absent.
+    if ! python3 "$rclone_helper" verify; then return 0; fi
+    mkdir -p "$state" || return 1
+    chmod 700 "$state" || return 1
+    cat > "$state/rclone-env.bash" <<'PROFILE' || return 1
+export PATH="$HOME/.local/session-actions/rclone:$PATH"
+if [[ -f "$HOME/.config/session-actions/rclone/rclone.conf" ]]; then
+  export RCLONE_CONFIG="$HOME/.config/session-actions/rclone/rclone.conf"
+fi
+PROFILE
+    chmod 600 "$state/rclone-env.bash" || return 1
+    touch "$profile" || return 1
+    if ! grep -Fxq '# session-actions rclone begin' "$profile"; then
+      cat >> "$profile" <<'PROFILE' || return 1
+# session-actions rclone begin
+if [[ ( "${GITHUB_ACTIONS:-}" != true || "${SESSION_ACTION_RCA:-}" == "1" || "${SESSION_ACTION_CODE_SERVER:-}" == "1" ) && -f "$HOME/.config/session-actions/rclone-env.bash" ]]; then
+  . "$HOME/.config/session-actions/rclone-env.bash"
+fi
+# session-actions rclone end
+PROFILE
+    fi
+}
+
+activate_optional_rclone() {
+    if ! activate_rclone; then
+        echo 'Optional rclone activation unavailable'
+    fi
+    unset RCLONE_CONFIG_CONTENT
+}
+
 
 case "${1:-}" in
   install)
@@ -47,7 +83,11 @@ case "${1:-}" in
       fi
     fi
     ;;
+  activate-rclone)
+    activate_optional_rclone
+    ;;
   activate)
+    activate_optional_rclone
     # A missing identity must not fall back to the ephemeral Runner hostname.
     git config --global user.useConfigOnly true
     if [[ -n "${GIT_USER_NAME:-}" ]]; then
@@ -89,6 +129,9 @@ case "${1:-}" in
 if [[ "${SESSION_ACTION_RCA:-}" == "1" && -f "$HOME/.config/session-actions/credentials.bash" ]]; then
   . "$HOME/.config/session-actions/credentials.bash"
 fi
+if [[ "${SESSION_ACTION_RCA:-}" == "1" && -f "$HOME/.config/session-actions/rclone-env.bash" ]]; then
+  . "$HOME/.config/session-actions/rclone-env.bash"
+fi
 PROFILE
     chmod 600 "$rca_env"
     # RCA launches this private shell for its first command. The ordinary
@@ -103,7 +146,7 @@ if [[ "${GITHUB_ACTIONS:-}" == true &&
       -f "$HOME/.config/session-actions/rca-env.bash" ]]; then
   . "$HOME/.config/session-actions/rca-env.bash"
 else
-  unset GH_TOKEN CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID BASH_ENV SESSION_ACTION_RCA
+  unset GH_TOKEN CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID BASH_ENV SESSION_ACTION_RCA RCLONE_CONFIG
 fi
 exec /bin/bash -c "$2"
 SHELL
@@ -125,14 +168,22 @@ PROFILE
     ;;
   cleanup)
     if [[ -f "$profile" ]]; then
-      sed -i '/^# session-actions login begin$/,/^# session-actions login end$/d' "$profile"
+      sed -i '/^# session-actions login begin$/,/^# session-actions login end$/d; /^# session-actions rclone begin$/,/^# session-actions rclone end$/d' "$profile"
     fi
     rm -f "$state/credentials.bash" "$rca_env" "$rca_shell"
+    rclone_cleanup_status=0
+    rm -f "$state/rclone-env.bash" || rclone_cleanup_status=1
+    # Token refresh may leave temporary files or old configuration backups.
+    rm -rf -- "$state/rclone" || rclone_cleanup_status=1
+    if [[ "$rclone_cleanup_status" != 0 ]]; then
+      echo 'Optional rclone cleanup incomplete' >&2
+      exit 1
+    fi
     rmdir "$state" 2>/dev/null || true
     echo 'Ubuntu Session CLI credential material removed'
     ;;
   *)
-    echo 'Usage: session-cli-ubuntu.sh install|activate|cleanup' >&2
+    echo 'Usage: session-cli-ubuntu.sh install|activate|activate-rclone|cleanup' >&2
     exit 2
     ;;
 esac
