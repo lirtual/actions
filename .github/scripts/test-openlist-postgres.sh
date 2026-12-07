@@ -25,10 +25,10 @@ chmod 755 "$tmp/certs"
 chmod 644 "$tmp/certs/"*
 command docker run -d --rm --name "$fixture" --publish "$gateway:5437:5432" --publish "127.0.0.1:5437:5432" \
   --mount "type=bind,source=$tmp/certs,target=/certs,readonly" \
-  -e POSTGRES_DB=tenantdb -e POSTGRES_USER=openlist -e "POSTGRES_PASSWORD=$db_password" \
+  -e POSTGRES_DB=openlist -e POSTGRES_USER=openlist -e "POSTGRES_PASSWORD=$db_password" \
   postgres:17-alpine sh -c 'mkdir -p /tmp/test-tls; cp /certs/server.key /certs/server.pem /tmp/test-tls/; chown -R postgres:postgres /tmp/test-tls; chmod 600 /tmp/test-tls/server.key; exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/test-tls/server.pem -c ssl_key_file=/tmp/test-tls/server.key' >/dev/null
 export SSL_CERT_FILE="$tmp/certs/ca.pem"
-export OPENLIST_DATABASE_URI="postgresql://openlist:$db_password@$gateway:5437/tenantdb?sslmode=require&channel_binding=require"
+export OPENLIST_DATABASE_URI="postgresql://openlist:$db_password@$gateway:5437/openlist?sslmode=require&channel_binding=require"
 # The production script uses system trust only. Inject the disposable CI CA
 # into the pinned image's system trust via the test harness, not a runtime option.
 docker() {
@@ -41,10 +41,10 @@ docker() {
   fi
 }
 export -f docker
-db() { command docker exec "$fixture" psql -X -qAt -v ON_ERROR_STOP=1 -U openlist -d tenantdb -c "$1"; }
+db() { command docker exec "$fixture" psql -X -qAt -v ON_ERROR_STOP=1 -U openlist -d openlist -c "$1"; }
 ready=false
 for _ in $(seq 1 40); do
-  if PGPASSWORD="$db_password" PGHOST="$gateway" PGPORT=5437 PGUSER=openlist PGDATABASE=tenantdb \
+  if PGPASSWORD="$db_password" PGHOST="$gateway" PGPORT=5437 PGUSER=openlist PGDATABASE=openlist \
     PGSSLMODE=verify-full PGSSLROOTCERT=system PGCHANNELBINDING=require PGCONNECT_TIMEOUT=2 \
     psql -X -w -qAt -c 'SELECT 1' >/dev/null 2>&1; then ready=true; break; fi
   sleep 1
@@ -115,7 +115,7 @@ export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 reject tls_verification_failed
 export SSL_CERT_FILE="$saved_ca"
 saved_uri="$OPENLIST_DATABASE_URI"
-export OPENLIST_DATABASE_URI="postgresql://openlist:$db_password@127.0.0.1:5437/tenantdb?sslmode=require"
+export OPENLIST_DATABASE_URI="postgresql://openlist:$db_password@127.0.0.1:5437/openlist?sslmode=require"
 reject tls_verification_failed
 export OPENLIST_DATABASE_URI="$saved_uri"
 bash .github/scripts/start-openlist.sh >"$tmp/startup.log" 2>&1 || { cat "$tmp/startup.log"; exit 1; }
