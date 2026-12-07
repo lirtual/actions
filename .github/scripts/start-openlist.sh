@@ -2,9 +2,11 @@
 set -euo pipefail
 
 reset_admin=false
+initialize_empty=false
 case "${1:-}" in
   '') test "$#" -eq 0 ;;
   --reset-admin) test "$#" -eq 1; reset_admin=true ;;
+  --initialize-empty) test "$#" -eq 1; initialize_empty=true ;;
   *) echo 'Unsupported OpenList startup mode' >&2; exit 1 ;;
 esac
 
@@ -14,12 +16,13 @@ if [[ -z "${SESSION_SERVICE_PASSWORD:-}" ||
   echo 'SESSION_SERVICE_PASSWORD must be a non-empty single-line password' >&2
   exit 1
 fi
-# A migrated persistent PostgreSQL database is required before any OpenList process.
+# Normal Sessions require existing native schema; first-run initialization is explicit.
 umask 077
 startup_started=$SECONDS
 mkdir -p "$RUNNER_TEMP/openlist-data"
 python3 .github/scripts/openlist-db-config.py "$RUNNER_TEMP/openlist-data/config.json"
-python3 - "$RUNNER_TEMP/openlist-data/config.json" <<'PREFLIGHT'
+preflight_mode() {
+python3 - "$RUNNER_TEMP/openlist-data/config.json" "$1" <<'PREFLIGHT'
 import json
 import os
 import re
@@ -41,6 +44,11 @@ expected = {
 }
 try:
     cfg = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["database"]
+    initialize_empty = sys.argv[2] == "true"
+    if initialize_empty and (not os.environ.get("OPENLIST_INIT_EXPECTED_HOST")
+            or cfg["host"] != os.environ["OPENLIST_INIT_EXPECTED_HOST"]
+            or cfg["name"] != "openlist" or cfg["user"] != "openlist" or cfg["port"] != 5432):
+        raise ValueError("unexpected_init_target")
     env = {k: os.environ[k] for k in ("PATH", "SSL_CERT_FILE", "SSL_CERT_DIR") if k in os.environ}
     env.update(HOME=os.environ["RUNNER_TEMP"], PGHOST=cfg["host"],
                PGPORT=str(cfg["port"]), PGUSER=cfg["user"], PGDATABASE=cfg["name"],
@@ -86,6 +94,11 @@ SELECT coalesce(json_agg(row_to_json(q)), '[]'::json) FROM (
 """))
     if len(rows) > 256:
         raise ValueError("schema_object_limit")
+    if initialize_empty:
+        if rows:
+            raise ValueError("initialization_requires_empty_schema")
+        print("OpenList PostgreSQL dedicated empty schema verified")
+        sys.exit(0)
     tables = set()
     for row in rows:
         if row["kind"] == "r" and row["name"] in expected:
@@ -105,6 +118,7 @@ SELECT coalesce(json_agg(row_to_json(q)), '[]'::json) FROM (
         raise ValueError("empty_settings")
 except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.TimeoutExpired) as exc:
     known = {"tls_verification_failed", "database_client_failed", "schema_object_limit",
+             "unexpected_init_target", "initialization_requires_empty_schema",
              "unexpected_objects", "empty_or_incomplete_schema", "incomplete_table_columns",
              "missing_admin", "empty_settings"}
     reason = ("database_client_timeout" if isinstance(exc, subprocess.TimeoutExpired) else
@@ -116,6 +130,8 @@ except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.Timeout
     sys.exit(1)
 print("OpenList PostgreSQL read-only preflight passed")
 PREFLIGHT
+}
+preflight_mode "$initialize_empty"
 printf 'OpenList config and PostgreSQL preflight: %ds\n' "$((SECONDS - startup_started))"
 unset OPENLIST_DATABASE_URI
 export OPENLIST_ADMIN_PASSWORD="$SESSION_SERVICE_PASSWORD"
@@ -136,7 +152,7 @@ fi
 printf 'OpenList pinned image acquisition: %ds\n' "$((SECONDS - image_started))"
 # Existing persistent PostgreSQL admin passwords are never changed by a Session.
 # Password recovery is explicit; the reset workflow serializes against Sessions.
-if [[ "$reset_admin" == true ]]; then
+if [[ "$reset_admin" == true || "$initialize_empty" == true ]]; then
   admin_started=$SECONDS
   # The official CLI bootstraps PostgreSQL; suppress all diagnostics containing Secrets.
   if ! docker run --rm --user "$(id -u):$(id -g)" \
@@ -147,7 +163,12 @@ if [[ "$reset_admin" == true ]]; then
     echo 'OpenList admin password reset failed' >&2
     exit 1
   fi
-  printf 'OpenList one-time admin password reset: %ds\n' "$((SECONDS - admin_started))"
+  if [[ "$initialize_empty" == true ]]; then
+    preflight_mode false
+    printf 'OpenList native empty-schema initialization: %ds\n' "$((SECONDS - admin_started))"
+  else
+    printf 'OpenList one-time admin password reset: %ds\n' "$((SECONDS - admin_started))"
+  fi
 fi
 service_started=$SECONDS
 
