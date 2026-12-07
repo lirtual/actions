@@ -51,7 +51,8 @@ class UbuntuLoginShell(unittest.TestCase):
         # The test runner may itself be a live RCA child. Never let its
         # actual credentials or Bash loader enter synthetic fixture shells.
         for key in ("SESSION_ACTION_RCA", "BASH_ENV", "GH_TOKEN", "GITHUB_TOKEN",
-                    "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"):
+                    "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "RCLONE_CONFIG",
+                    "RCLONE_CONFIG_CONTENT", "SESSION_ACTION_CODE_SERVER"):
             env.pop(key, None)
         return env
 
@@ -163,6 +164,38 @@ class UbuntuLoginShell(unittest.TestCase):
             self.assertFalse(loader.exists())
             self.assertFalse(shell.exists())
             self.assertNotIn("session-actions", (home / ".bashrc").read_text())
+
+    def test_rclone_fresh_bash_and_code_server_terminal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            (home / ".bashrc").write_text("# existing user profile\n")
+            tool = home / ".local/session-actions/rclone/rclone"
+            tool.parent.mkdir(parents=True)
+            tool.write_text("#!/bin/sh\nprintf 'fixture:\\n'\n")
+            tool.chmod(0o700)
+            config = home / ".config/session-actions/rclone.conf"
+            content = "[fixture]\ntype = local\n# synthetic-rclone-secret\n"
+            clean = dict(self.clean_env(), HOME=temp)
+            for mode in ("activate-rclone", "activate"):
+                with self.subTest(mode=mode):
+                    subprocess.run(["bash", str(SCRIPT), mode], check=True,
+                                   env=dict(clean, RCLONE_CONFIG_CONTENT=content),
+                                   capture_output=True)
+                    self.assertEqual(config.read_text(), content)
+                    self.assertNotIn("synthetic-rclone-secret", (home / ".bashrc").read_text())
+                    for marker in (dict(GITHUB_ACTIONS="false"),
+                                   dict(GITHUB_ACTIONS="true", SESSION_ACTION_CODE_SERVER="1")):
+                        result = self.run_shell(dict(clean, **marker),
+                                                'test -f "$RCLONE_CONFIG" && '
+                                                'test "$(command -v rclone)" = "$HOME/.local/session-actions/rclone/rclone"')
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    result = self.run_shell(dict(clean, GITHUB_ACTIONS="true"),
+                                            'test -z "$RCLONE_CONFIG" && test -z "$RCLONE_CONFIG_CONTENT"')
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    subprocess.run(["bash", str(SCRIPT), "cleanup"], check=True,
+                                   env=clean, capture_output=True)
+                    self.assertFalse(config.exists())
+                    self.assertNotIn("session-actions", (home / ".bashrc").read_text())
 
     def test_missing_credentials_never_fall_back_to_inferred_git_identity(self):
         with tempfile.TemporaryDirectory() as temp:
