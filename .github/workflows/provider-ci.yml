@@ -40,8 +40,9 @@ jobs:
             echo 'provider=true' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          changed=$(git diff --name-only "$base" "$head")
-          if printf '%s\n' "$changed" | grep -Eq '^(apps/actions-worker/|scripts/actions-|\.github/workflows/provider-ci\.yml$|package\.json$|pnpm-lock\.yaml$)'; then
+          set -euo pipefail
+          changed=$(git diff --no-renames --name-only "$base" "$head")
+          if printf '%s\\n' "$changed" | grep -Eq '^(apps/actions-worker/|scripts/actions-|\\.github/workflows/(provider-ci|release-actions)\\.yml$|package\\.json$|pnpm-lock\\.yaml$|pnpm-workspace\\.yaml$)'; then
             echo 'provider=true' >> "$GITHUB_OUTPUT"
           else
             echo 'provider=false' >> "$GITHUB_OUTPUT"
