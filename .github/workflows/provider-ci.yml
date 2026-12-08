@@ -42,7 +42,7 @@ jobs:
           fi
           set -euo pipefail
           changed=$(git diff --no-renames --name-only "$base" "$head")
-          if printf '%s\\n' "$changed" | grep -Eq '^(apps/actions-worker/|scripts/actions-|\\.github/workflows/(provider-ci|release-actions)\\.yml$|package\\.json$|pnpm-lock\\.yaml$|pnpm-workspace\\.yaml$)'; then
+          if printf '%s\n' "$changed" | grep -Eq '^(apps/actions-worker/|scripts/actions-|\.github/workflows/(provider-ci|release-actions)\.yml$|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$)'; then
             echo 'provider=true' >> "$GITHUB_OUTPUT"
           else
             echo 'provider=false' >> "$GITHUB_OUTPUT"
