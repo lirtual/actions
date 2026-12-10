@@ -15,6 +15,31 @@ Provider/Consumer release. Renaming the source repository does not itself deploy
 
 Runtime behavior is defined by the workflows and tests. Production execution and authorization are managed separately.
 
+### Reusable media and artifact helpers (Spec #200)
+
+The Actions repository now contains local Session helpers for media download,
+anonymous web screenshots, compact Markdown packaging, and Koofr upload with
+content verification. `media_download.py prepare` and
+`web_screenshot.py prepare` install their pinned tool only when explicitly requested; ordinary
+Session startup does not install them. The media command accepts a source URL
+from stdin (`-`) so signed query strings need not appear in shell history or
+process arguments. Its receipt records only a source identity hash and verified
+file hashes.
+
+`markdown_package.py` packages an already-exported Markdown document and only
+its referenced local images as deterministic `archive.zip`, with
+`structure/meta.json` containing the source URL and title. It does not perform
+Feishu authentication or document discovery. `artifact_upload.py` uses the
+existing Session rclone configuration; identical remote content is skipped,
+different content is a conflict, and every new upload is read back and checked.
+It serializes uploads from this local CLI, but Koofr/rclone does not provide an
+atomic create-only operation across independent clients.
+
+These helpers are not yet wired to public GitHub Task declarations. In
+particular, Task wrappers still require isolated source egress and end-to-end
+acceptance before they can be exposed or run. The existing `download` Task
+contract and runner are unchanged.
+
 ### Cloudflare Action Provider
 
 The existing `cloudflare-actions` Worker exposes the reviewed Bark and Email

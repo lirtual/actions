@@ -1,0 +1,144 @@
+"""Synthetic rclone contract tests; no network, Koofr, or credentials."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import fcntl
+
+SCRIPTS = Path(__file__).resolve().parents[1] / ".github/scripts"
+sys.path.insert(0, str(SCRIPTS))
+from artifact_upload import RcloneArtifactStore, UploadError, approved_target
+
+
+class FakeProcess:
+    def __init__(self, data=b"", status=0):
+        self.stdout = tempfile.TemporaryFile()
+        self.stdout.write(data)
+        self.stdout.seek(0)
+        self.status = status
+
+    def wait(self, timeout=None):
+        return self.status
+
+    def poll(self):
+        return self.status
+
+
+class FakeRclone:
+    def __init__(self):
+        self.files = {}
+        self.calls = []
+        self.fail_after_write = False
+        self.hashes = True
+
+    def run(self, argv, **kwargs):
+        args = argv[argv.index("--log-level") + 2:]
+        self.calls.append(args)
+        if args[0] == "mkdir":
+            return subprocess.CompletedProcess(argv, 0)
+        if args[0] == "lsjson":
+            directory = args[1].split(":", 1)[1]
+            rows = []
+            prefix = directory + "/"
+            for path, content in self.files.items():
+                if path.startswith(prefix) and "/" not in path[len(prefix):]:
+                    row = {"Path": path[len(prefix):], "Name": path[len(prefix):],
+                           "Size": len(content), "IsDir": False}
+                    if self.hashes:
+                        row["Hashes"] = {"md5": hashlib.md5(content).hexdigest()}
+                    rows.append(row)
+            return subprocess.CompletedProcess(argv, 0, json.dumps(rows).encode())
+        if args[0] == "copyto":
+            source, destination = args[1:]
+            target = destination.split(":", 1)[1]
+            # Simulate rclone's normal replace behavior. The caller must have
+            # excluded concurrent writers before it reaches this boundary.
+            self.files[target] = Path(source).read_bytes()
+            status = 1 if self.fail_after_write else 0
+            return subprocess.CompletedProcess(argv, status)
+        raise AssertionError(args)
+
+    def popen(self, argv, **kwargs):
+        path = argv[-1].split(":", 1)[1]
+        return FakeProcess(self.files[path])
+
+
+class ArtifactUploadTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.config = self.root / "rclone.conf"
+        self.config.write_text("synthetic", encoding="utf-8")
+        self.config.chmod(0o600)
+        self.source = self.root / "archive.zip"
+        self.source.write_bytes(b"first archive")
+        self.backend = FakeRclone()
+        self.store = RcloneArtifactStore(
+            sys.executable, str(self.config), "koofr",
+            run=self.backend.run, popen=self.backend.popen)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_first_upload_and_same_content_rerun(self):
+        target = "koofr:Downloads/spec200/archive.zip"
+        self.assertEqual("verified", self.store.upload(self.source, target))
+        self.assertEqual("skipped", self.store.upload(self.source, target))
+        self.assertEqual(b"first archive",
+                         self.backend.files["Downloads/spec200/archive.zip"])
+
+    def test_same_size_different_content_is_conflict_without_write(self):
+        target = "koofr:Downloads/spec200/archive.zip"
+        self.backend.files["Downloads/spec200/archive.zip"] = b"other archive"
+        self.assertEqual(len(b"other archive"), len(b"first archive"))
+        with self.assertRaisesRegex(UploadError, "DESTINATION_CONFLICT"):
+            self.store.upload(self.source, target)
+        self.assertEqual(b"other archive",
+                         self.backend.files["Downloads/spec200/archive.zip"])
+
+    def test_remote_without_hash_is_read_and_hashed(self):
+        target = "koofr:Downloads/spec200/archive.zip"
+        self.backend.hashes = False
+        self.backend.files["Downloads/spec200/archive.zip"] = b"first archive"
+        self.assertEqual("skipped", self.store.upload(self.source, target))
+        self.assertTrue(any(call[0] == "lsjson" for call in self.backend.calls))
+
+    def test_upload_outcome_unknown_is_reconciled_by_actual_remote_content(self):
+        target = "koofr:Downloads/spec200/archive.zip"
+        self.backend.fail_after_write = True
+        self.assertEqual("verified", self.store.upload(self.source, target))
+
+    def test_same_local_target_is_locked_before_remote_operations(self):
+        target = "koofr:Downloads/spec200/archive.zip"
+        with patch("artifact_upload.tempfile.gettempdir", return_value=str(self.root)):
+            lock_root = self.root / ("actions-upload-locks-" + str(os.getuid()))
+            lock_root.mkdir(mode=0o700)
+            import hashlib
+            lock_path = lock_root / (hashlib.sha256(target.encode()).hexdigest() + ".lock")
+            descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaisesRegex(UploadError, "DESTINATION_BUSY"):
+                    self.store.upload(self.source, target)
+            finally:
+                os.close(descriptor)
+        self.assertEqual([], self.backend.calls)
+
+    def test_target_validation(self):
+        self.assertEqual(("koofr", "Downloads/spec200", "archive.zip"),
+                         approved_target("koofr:Downloads/spec200/archive.zip"))
+        for target in ("", "koofr:", "koofr:/Downloads/a", "koofr:Downloads/../a",
+                       "koofr:Downloads/a:secret", "koofr:Downloads/CON"):
+            with self.subTest(target=target), self.assertRaises(UploadError):
+                approved_target(target)
+        with self.assertRaisesRegex(UploadError, "DESTINATION_UNVERIFIED"):
+            self.store.upload(self.source, "other:Downloads/a")
+
+
+if __name__ == "__main__":
+    unittest.main()
