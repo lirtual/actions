@@ -28,12 +28,19 @@ file hashes.
 
 `markdown_package.py` packages an already-exported Markdown document and only
 its referenced local images as deterministic `archive.zip`, with
-`structure/meta.json` containing the source URL and title. It does not perform
-Feishu authentication or document discovery. `artifact_upload.py` uses the
-existing Session rclone configuration; identical remote content is skipped,
-different content is a conflict, and every new upload is read back and checked.
-It serializes uploads from this local CLI, but Koofr/rclone does not provide an
-atomic create-only operation across independent clients.
+`structure/meta.json` containing the source URL and title. The generic
+`feishu_export.exporter.export_document(page, source_url, output_dir)` consumes
+an already-managed Playwright page for native Feishu document/Wiki sources,
+converts supported blocks to Markdown, and saves referenced images, boards,
+and diagrams locally before packaging. It does not start a browser or manage
+login. It emits no HTML/PDF, attachments, or Sheet exports. Signed `fs-doc`
+block payloads have a generic converter, but fetching their signed source and
+media remains in the private Skill and is not wired into this exporter yet.
+`artifact_upload.py` uses the existing Session
+rclone configuration; identical remote content is skipped, different content
+is a conflict, and every new upload is read back and checked. It serializes
+uploads from this local CLI, but Koofr/rclone does not provide an atomic
+create-only operation across independent clients.
 
 These helpers are not yet wired to public GitHub Task declarations. In
 particular, Task wrappers still require isolated source egress and end-to-end
