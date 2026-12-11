@@ -45,6 +45,8 @@ is a conflict, and every new upload is read back and checked. It serializes
 uploads from this local CLI, but Koofr/rclone does not provide an atomic
 create-only operation across independent clients.
 
+Feishu raster asset verification uses Pillow (already a private archive dependency); install it only when exporting documents.
+
 The candidate public Tasks `media-download`, `feishu-export` and
 `web-screenshot` reuse these helpers after signed Claim. They accept public
 HTTPS sources without query strings or credentials and a relative destination

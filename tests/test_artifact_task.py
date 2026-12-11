@@ -1,4 +1,7 @@
 import os
+import io
+import re
+from contextlib import redirect_stderr
 from pathlib import Path
 import sys
 import tempfile
@@ -31,6 +34,20 @@ class ArtifactTaskTests(unittest.TestCase):
                 task.validate("media-download", {**self.request, **change})
         with self.assertRaises(ValueError):
             task.validate("feishu-export", self.request)
+
+    def test_safe_failure_codes_survive_shell_filter(self):
+        script = (ROOT / ".github/scripts/artifact-task-runner.sh").read_text()
+        pattern = re.search(r"grep -E '([^']+)'", script).group(1)
+        for error, code in [(task.FeishuExportError("ASSET_DOWNLOAD_FAILED"), "ASSET_DOWNLOAD_FAILED"),
+                            (task.FeishuExportError("ASSET_TOO_LARGE"), "ASSET_TOO_LARGE"),
+                            (task.TaskError("OUTPUT_CONFLICT"), "OUTPUT_CONFLICT"),
+                            (ValueError("https://example.org/?token=private"), "TASK_FAILED")]:
+            with patch.object(sys, "argv", ["artifact_task.py","validate","feishu-export"]), \
+                    patch.object(task,"read_event",side_effect=error), redirect_stderr(io.StringIO()) as output:
+                self.assertEqual(2, task.main())
+            line = output.getvalue().strip()
+            self.assertEqual("ARTIFACT_TASK_FAILED:"+code, line)
+            self.assertRegex(line, pattern)
 
     def test_media_and_screenshot_reuse_modules(self):
         root = Path("/unused")

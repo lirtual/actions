@@ -16,7 +16,7 @@ import unicodedata
 from urllib.parse import unquote, urlsplit
 import zipfile
 
-IMAGE = re.compile(r"!\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+[^)]*)?\s*\)")
+IMAGE = re.compile(r"!\[(?:\\.|[^\\\]])*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+[^)]*)?\s*\)")
 MAX_META_BYTES = 8192
 
 
@@ -78,7 +78,7 @@ def _image_name(markdown_directory, raw):
     return candidate, path.as_posix()
 
 
-def create_package(markdown_file, source_url, title, output_zip):
+def create_package(markdown_file, source_url, title, output_zip, *, expected_images=None):
     """Create a stable `archive.zip` containing one Markdown and used images.
 
     Image paths remain relative to `document.md`; unreferenced files and old
@@ -109,6 +109,9 @@ def create_package(markdown_file, source_url, title, output_zip):
         if prior is not None and prior != name:
             raise PackageError("IMAGE_REFERENCE_INVALID")
         assets.setdefault(name, file)
+
+    if expected_images is not None and set(assets) != set(expected_images):
+        raise PackageError("IMAGE_REFERENCE_INVALID")
 
     meta = json.dumps({"sourceUrl": source_url, "title": title},
                       ensure_ascii=False, sort_keys=True,

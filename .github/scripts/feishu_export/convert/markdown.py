@@ -189,6 +189,7 @@ def _render_image(block, ctx) -> str:
     if real_url:
         ctx["images"].append({"token": "", "url": real_url, "name": name})
         return markdown_image(name, real_url)
+    ctx["unsupportedBlocks"].append({"id": block["id"], "type": "image"})
     return ""
 
 

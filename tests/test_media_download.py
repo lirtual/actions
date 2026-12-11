@@ -74,7 +74,7 @@ class MediaDownloadTests(unittest.TestCase):
         runner = FakeRunner("video")
         output = self.root / "video"
         url = "https://media.example.org/watch?id=private-token"
-        with patch.object(media, "validate_source_url", side_effect=lambda value: value), \
+        with patch.object(media, "validate_source_url", side_effect=lambda value, **kwargs: value), \
                 patch.object(media.shutil, "which", side_effect=lambda name: "/usr/bin/" + name):
             first = media.download_media(url, "video", output, ytdlp=str(self.ytdlp),
                                          runner=runner)
@@ -91,7 +91,7 @@ class MediaDownloadTests(unittest.TestCase):
     def test_audio_is_reencoded_to_opus_mono_and_decoded(self):
         runner = FakeRunner("audio")
         output = self.root / "audio"
-        with patch.object(media, "validate_source_url", side_effect=lambda value: value), \
+        with patch.object(media, "validate_source_url", side_effect=lambda value, **kwargs: value), \
                 patch.object(media.shutil, "which", side_effect=lambda name: "/usr/bin/" + name):
             result = media.download_media("https://media.example.org/a", "audio", output,
                                           ytdlp=str(self.ytdlp), runner=runner)
@@ -123,7 +123,7 @@ class MediaDownloadTests(unittest.TestCase):
         runner = FakeRunner("video")
         output = self.root / "video"
         url = "https://media.example.org/watch?id=sample"
-        with patch.object(media, "validate_source_url", side_effect=lambda value: value), \
+        with patch.object(media, "validate_source_url", side_effect=lambda value, **kwargs: value), \
                 patch.object(media.shutil, "which", side_effect=lambda name: "/usr/bin/" + name):
             media.download_media(url, "video", output, ytdlp=str(self.ytdlp), runner=runner)
             for kind, subtitles in (("audio", False), ("video", True)):
@@ -136,7 +136,7 @@ class MediaDownloadTests(unittest.TestCase):
     def test_incomplete_or_different_receipt_is_not_reused(self):
         runner = FakeRunner("video")
         output = self.root / "video"
-        with patch.object(media, "validate_source_url", side_effect=lambda value: value), \
+        with patch.object(media, "validate_source_url", side_effect=lambda value, **kwargs: value), \
                 patch.object(media.shutil, "which", side_effect=lambda name: "/usr/bin/" + name):
             media.download_media("https://media.example.org/a", "video", output,
                                  ytdlp=str(self.ytdlp), runner=runner)
@@ -148,7 +148,7 @@ class MediaDownloadTests(unittest.TestCase):
     def test_receipt_reuse_rejects_untracked_files(self):
         runner = FakeRunner("video")
         output = self.root / "video"
-        with patch.object(media, "validate_source_url", side_effect=lambda value: value), \
+        with patch.object(media, "validate_source_url", side_effect=lambda value, **kwargs: value), \
                 patch.object(media.shutil, "which", side_effect=lambda name: "/usr/bin/" + name):
             media.download_media("https://media.example.org/a", "video", output,
                                  ytdlp=str(self.ytdlp), runner=runner)
@@ -168,7 +168,7 @@ class MediaDownloadTests(unittest.TestCase):
 
         runner = OpusSourceRunner("audio")
         output = self.root / "audio"
-        with patch.object(media, "validate_source_url", side_effect=lambda value: value), \
+        with patch.object(media, "validate_source_url", side_effect=lambda value, **kwargs: value), \
                 patch.object(media.shutil, "which", side_effect=lambda name: "/usr/bin/" + name):
             result = media.download_media("https://media.example.org/a", "audio", output,
                                           ytdlp=str(self.ytdlp), runner=runner)
@@ -180,7 +180,7 @@ class MediaDownloadTests(unittest.TestCase):
         runner = FakeRunner("video")
         output = self.root / "video"
         identity = "a" * 64
-        with patch.object(media, "validate_source_url", side_effect=lambda value: value), \
+        with patch.object(media, "validate_source_url", side_effect=lambda value, **kwargs: value), \
                 patch.object(media.shutil, "which", side_effect=lambda name: "/usr/bin/" + name):
             first = media.download_media(
                 "https://media.example.org/watch?id=1&sig=old", "video", output,

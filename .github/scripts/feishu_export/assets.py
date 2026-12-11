@@ -1,5 +1,7 @@
 """Small create-only asset sink for the Feishu Markdown exporter."""
 import hashlib
+from io import BytesIO
+import xml.etree.ElementTree as ET
 import os
 from pathlib import Path
 
@@ -26,6 +28,21 @@ class AssetSink:
         mime = sniff_image_mime(data)
         if mime is None or (mime_type and mime_type not in (mime, "application/octet-stream")):
             raise ValueError("ASSET_UNVERIFIED")
+        try:
+            if mime == "image/svg+xml":
+                if ET.fromstring(data).tag not in {"svg", "{http://www.w3.org/2000/svg}svg"}:
+                    raise ValueError()
+            else:
+                from PIL import Image, ImageSequence
+                with Image.open(BytesIO(data)) as image:
+                    if Image.MIME.get(image.format) != mime:
+                        raise ValueError()
+                    image.verify()
+                with Image.open(BytesIO(data)) as image:
+                    for frame in ImageSequence.Iterator(image):
+                        frame.load()
+        except Exception:
+            raise ValueError("ASSET_UNVERIFIED") from None
         extension = {"image/png": ".png", "image/jpeg": ".jpg",
                      "image/gif": ".gif", "image/webp": ".webp",
                      "image/svg+xml": ".svg"}[mime]

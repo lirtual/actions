@@ -198,7 +198,9 @@ def capture_screenshot(url, output_file, full_page=True, timeout_ms=30_000,
                     page = context.new_page()
                     page.route("**/*", _private_request)
                     page.set_default_navigation_timeout(timeout_ms)
-                    page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+                    response = page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+                    if response is None or not response.ok:
+                        raise ScreenshotError("PAGE_HTTP_ERROR")
                     page.screenshot(path=str(temp_path), full_page=full_page,
                                     animations="disabled", timeout=timeout_ms)
                 finally:

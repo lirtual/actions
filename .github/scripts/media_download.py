@@ -246,7 +246,7 @@ def download_media(source_url, kind, output_dir, subtitles=False,
                    ytdlp=None, runner=subprocess.run, timeout=MAX_RUNTIME_SECONDS,
                    source_identity_sha256=None):
     """Download one video/audio item, validate decode, and reuse exact receipts."""
-    validate_source_url(source_url)
+    validate_source_url(source_url, resolve=False)
     if kind not in ("video", "audio") or type(subtitles) is not bool:
         raise MediaError("INPUT_INVALID")
     if not 1 <= timeout <= MAX_RUNTIME_SECONDS:
@@ -273,6 +273,7 @@ def download_media(source_url, kind, output_dir, subtitles=False,
         return {"status": "reused", "artifacts": reused}
     if any(output_dir.iterdir()):
         raise MediaError("OUTPUT_CONFLICT")
+    validate_source_url(source_url)
 
     ffmpeg = shutil.which("ffmpeg")
     ffprobe = shutil.which("ffprobe")

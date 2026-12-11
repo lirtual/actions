@@ -1,10 +1,12 @@
 """Synthetic Feishu exporter tests; no real document, login, or network."""
 import json
+from io import BytesIO
+from PIL import Image
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 import zipfile
 
 SCRIPTS = Path(__file__).resolve().parents[1] / ".github/scripts"
@@ -13,6 +15,15 @@ from feishu_export import exporter
 from feishu_export.convert.fs_doc_adapter import adapt_fs_doc_payload
 from feishu_export.convert.markdown import render_block_tree
 from feishu_export.convert.palette import empty_palette
+
+
+def fixture_png():
+    output = BytesIO()
+    Image.new("RGB", (2, 2), "white").save(output, format="PNG")
+    return output.getvalue()
+
+
+PNG = fixture_png()
 
 
 def _text(value):
@@ -84,6 +95,51 @@ class FeishuExportTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_real_export_preserves_escaped_image_and_strips_query(self):
+        data = _data(include_image=True)
+        data["data"]["block_map"]["image"]["data"]["image"]["name"] = "a]b"
+        with patch.object(exporter, "extract_page_palette", return_value={}), \
+                patch.object(exporter, "_download", return_value=(PNG, "image/png")):
+            result = exporter.export_document(FakePage(data),
+                "https://tenant.feishu.cn/docx/abcdefgh1234?token=synthetic", self.root/"doc")
+        with zipfile.ZipFile(result["package"]["path"]) as z:
+            images = [n for n in z.namelist() if n.startswith("images/")]
+            self.assertEqual(1, len(images))
+            self.assertIn(images[0], z.read("document.md").decode())
+            self.assertNotIn("?", json.loads(z.read("structure/meta.json"))["sourceUrl"])
+
+    def test_unknown_blocks_and_missing_board_fail(self):
+        for kind, code in [("unknown", "DOCUMENT_UNSUPPORTED"), ("board", "ASSET_UNVERIFIED")]:
+            data = _data()
+            data["data"]["block_map"]["root"]["children"].append("bad")
+            data["data"]["block_map"]["bad"] = {"data":{"type":kind},"parent_id":"root"}
+            with patch.object(exporter, "extract_page_palette", return_value={}):
+                with self.assertRaisesRegex(exporter.FeishuExportError, code):
+                    exporter.export_document(FakePage(data),
+                        "https://tenant.feishu.cn/docx/abcdefgh1234", self.root/kind)
+            self.assertFalse((self.root/kind/"archive.zip").exists())
+
+    def test_corrupt_image_rejected(self):
+        with self.assertRaisesRegex(ValueError, "ASSET_UNVERIFIED"):
+            exporter.AssetSink(self.root).save_image(b"\x89PNG\r\n\x1a\nfixture", "image/png")
+
+    def test_asset_requests_use_browser_cookie_jar_and_validate_redirects(self):
+        page = Mock()
+        response = Mock(status=200, ok=True, headers={})
+        response.body.return_value = PNG
+        page.request.get.return_value = response
+        exporter._download_images(page, "tenant.feishu.cn", "obj",
+            [{"token":"i","url":"https://other.feishu.cn/image.png"}], [], exporter.AssetSink(self.root))
+        page.context.cookies.assert_not_called()
+        self.assertNotIn("Cookie", page.request.get.call_args.kwargs["headers"])
+        self.assertEqual(0, page.request.get.call_args.kwargs["max_redirects"])
+        response.dispose.assert_called_once()
+        page.request.get.reset_mock()
+        page.request.get.return_value = Mock(status=302, headers={"location":"https://example.org/x"})
+        with self.assertRaisesRegex(exporter.FeishuExportError, "ASSET_SOURCE_INVALID"):
+            exporter._download(page, ["https://tenant.feishu.cn/image.png"], {})
+        self.assertEqual(1, page.request.get.call_count)
+
     def test_native_docx_and_wiki_export_only_markdown_package(self):
         for path in ("/docx/abcdefgh1234", "/wiki/abcdefgh1234"):
             with self.subTest(path=path):
@@ -107,14 +163,14 @@ class FeishuExportTests(unittest.TestCase):
         output = self.root / "doc"
         page = FakePage(_data(include_image=True))
         with patch.object(exporter, "extract_page_palette", return_value={}), \
-                patch.object(exporter, "_download", return_value=(b"\x89PNG\r\n\x1a\nfixture", "image/png")):
+                patch.object(exporter, "_download", return_value=(PNG, "image/png")):
             result = exporter.export_document(
                 page, "https://tenant.feishu.cn/docx/abcdefgh1234", output)
         with zipfile.ZipFile(result["package"]["path"]) as archive:
             body = archive.read("document.md").decode()
             image_name = next(name for name in archive.namelist() if name.startswith("images/"))
             self.assertIn(image_name, body)
-            self.assertEqual(b"\x89PNG\r\n\x1a\nfixture", archive.read(image_name))
+            self.assertEqual(PNG, archive.read(image_name))
 
     def test_repeated_image_token_downloads_once_and_shares_asset(self):
         data = _data(include_image=True)
@@ -126,7 +182,7 @@ class FeishuExportTests(unittest.TestCase):
         page = FakePage(data)
         output = self.root / "doc-repeat"
         with patch.object(exporter, "extract_page_palette", return_value={}), \
-                patch.object(exporter, "_download", return_value=(b"\x89PNG\r\n\x1a\nfixture", "image/png")) as download:
+                patch.object(exporter, "_download", return_value=(PNG, "image/png")) as download:
             exporter.export_document(
                 page, "https://tenant.feishu.cn/docx/abcdefgh1234", output)
         self.assertEqual(1, download.call_count)
@@ -190,7 +246,7 @@ class FeishuExportTests(unittest.TestCase):
                  "blockAttr": {"board": {"token": "board-token"}}},
             ],
         }}
-        png = b"\x89PNG\r\n\x1a\nfixture"
+        png = PNG
         output = self.root / "signed"
         result = exporter.export_signed_payload(
             payload,

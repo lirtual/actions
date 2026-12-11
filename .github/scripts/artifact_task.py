@@ -1,6 +1,7 @@
 """Shared public-source Task adapter; source and uploader run separately."""
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -8,7 +9,7 @@ import sys
 
 from artifact_upload import RcloneArtifactStore, UploadError, fingerprint
 from download_batch import InvalidBatch, _destination, _source, _unique_pairs
-from download_destination import approved_remote_path, plan_targets
+from download_destination import DestinationUnverified, approved_remote_path, plan_targets
 from feishu_export.exporter import FeishuExportError, _feishu_url, export_document
 from media_download import MediaError, download_media
 from web_screenshot import ScreenshotError, capture_screenshot
@@ -16,20 +17,24 @@ from web_screenshot import ScreenshotError, capture_screenshot
 TASKS = {"media-download", "feishu-export", "web-screenshot"}
 
 
+class TaskError(ValueError):
+    """Safe task adapter failure code."""
+
+
 def flag(value):
     if value is True or value == "true":
         return True
     if value is False or value == "false":
         return False
-    raise ValueError("INPUT_INVALID")
+    raise TaskError("INPUT_INVALID")
 
 
 def validate(kind, inputs):
     if kind not in TASKS or not isinstance(inputs, dict):
-        raise ValueError("INPUT_INVALID")
+        raise TaskError("INPUT_INVALID")
     source = _source(inputs.get("source_url"))
     if not source.startswith("https://"):
-        raise ValueError("SOURCE_INVALID")
+        raise TaskError("SOURCE_INVALID")
     dest = _destination(inputs.get("destination_dir"))
     result = {"source_url": source, "destination_dir": dest}
     if kind == "feishu-export":
@@ -37,7 +42,7 @@ def validate(kind, inputs):
     if kind == "media-download":
         media_kind = inputs.get("media_kind")
         if media_kind not in ("video", "audio"):
-            raise ValueError("INPUT_INVALID")
+            raise TaskError("INPUT_INVALID")
         result["media_kind"] = media_kind
         result["subtitles"] = flag(inputs.get("subtitles", "false"))
     if kind == "web-screenshot":
@@ -49,7 +54,7 @@ def read_event(kind):
     with open(os.environ["GITHUB_EVENT_PATH"], "rb") as stream:
         raw = stream.read(1024 * 1024 + 1)
     if len(raw) > 1024 * 1024:
-        raise ValueError("INPUT_INVALID")
+        raise TaskError("INPUT_INVALID")
     return validate(kind, json.loads(raw, object_pairs_hook=_unique_pairs)["inputs"])
 
 
@@ -77,21 +82,21 @@ def produce(kind, request, root):
 def artifact_names(kind, root):
     # Source process has exited. Never follow producer-controlled links.
     if not stat.S_ISDIR(root.lstat().st_mode):
-        raise ValueError("ARTIFACT_UNVERIFIED")
+        raise TaskError("ARTIFACT_UNVERIFIED")
     if kind == "media-download":
         names = []
         for path in root.iterdir():
             if path.name == "media-receipt.json":
                 continue
             if path.name.startswith(".") or path.name.endswith((".part", ".ytdl")):
-                raise ValueError("ARTIFACT_UNVERIFIED")
+                raise TaskError("ARTIFACT_UNVERIFIED")
             fingerprint(path)
             names.append(path.name)
     else:
         names = ["archive.zip" if kind == "feishu-export" else "screenshot.png"]
         fingerprint(root / names[0])
     if not names:
-        raise ValueError("ARTIFACT_UNVERIFIED")
+        raise TaskError("ARTIFACT_UNVERIFIED")
     return sorted(names)
 
 
@@ -128,14 +133,17 @@ def main():
                 upload(kind, request, root, os.environ["DOWNLOAD_REMOTE_PATH"],
                        os.environ["DOWNLOAD_RCLONE_CONFIG"])
         else:
-            raise ValueError("INPUT_INVALID")
+            raise TaskError("INPUT_INVALID")
         print("ARTIFACT_TASK_" + phase.upper() + "_OK")
         return 0
-    except (MediaError, ScreenshotError, FeishuExportError, UploadError, InvalidBatch) as error:
-        print("ARTIFACT_TASK_FAILED:" + str(error), file=sys.stderr)
+    except (MediaError, ScreenshotError, FeishuExportError, UploadError, InvalidBatch,
+            DestinationUnverified, TaskError) as error:
+        code = str(error)
+        print("ARTIFACT_TASK_FAILED:" + (code if re.fullmatch(r"[A-Z][A-Z0-9_]{0,79}", code)
+                                         else "TASK_FAILED"), file=sys.stderr)
         return 2
-    except Exception as error:
-        print("ARTIFACT_TASK_FAILED:" + type(error).__name__, file=sys.stderr)
+    except Exception:
+        print("ARTIFACT_TASK_FAILED:TASK_FAILED", file=sys.stderr)
         return 2
 
 

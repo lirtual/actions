@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 import zlib
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / ".github/scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -54,6 +54,7 @@ class FakePage:
         self.handler(route, Request(url))
         if not route.continued:
             raise AssertionError("destination request blocked")
+        return Mock(ok=True, status=200)
 
     def screenshot(self, path, **kwargs):
         Path(path).write_bytes(PNG)
@@ -105,6 +106,13 @@ class FakePlaywright:
 
 
 class WebScreenshotTests(unittest.TestCase):
+    def test_http_error_is_not_success(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(FakePage, "goto", return_value=Mock(ok=False, status=403)):
+            with self.assertRaisesRegex(screenshot.ScreenshotError, "PAGE_HTTP_ERROR"):
+                screenshot.capture_screenshot("https://example.org/page", Path(tmp)/"shot.png",
+                                              playwright_factory=lambda: FakePlaywright())
+            self.assertFalse((Path(tmp)/"shot.png").exists())
+
     def test_prepare_fresh_environment_reuses_installed_chrome(self):
         with tempfile.TemporaryDirectory() as temporary:
             calls = []

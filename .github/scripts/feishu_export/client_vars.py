@@ -361,6 +361,12 @@ def evaluate_client_vars(page, *, timeout_ms: float | None = 180_000):
         except Exception:
             pass
     try:
+        if timeout_ms is not None and timeout_ms > 0:
+            # evaluate itself has no Playwright timeout; bound the in-page promise.
+            expression = "() => Promise.race([(" + FETCH_CLIENT_VARS_FROM_PAGE_JS + ")(), " + (
+                "new Promise(resolve => setTimeout(() => resolve({ok:false,abort:'timeout'}), "
+                + str(int(timeout_ms)) + "))])")
+            return page.evaluate(expression)
         return page.evaluate(FETCH_CLIENT_VARS_FROM_PAGE_JS)
     finally:
         if timeout_ms is not None and timeout_ms > 0:

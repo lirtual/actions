@@ -7,9 +7,8 @@ from __future__ import annotations
 
 import re
 import time
-import urllib.request
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from markdown_package import create_package
 from feishu_export.assets import AssetSink, sniff_image_mime
@@ -78,63 +77,60 @@ def _wait_ready(page, timeout_s=25):
     raise FeishuExportError("DOCUMENT_NOT_READY")
 
 
-class _FeishuRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, request, fp, code, msg, headers, new_url):
-        try:
-            old_host = (urlsplit(request.full_url).hostname or "").lower()
-            new = urlsplit(new_url)
-            if new.scheme != "https" or not _allowed_host((new.hostname or "").lower()):
-                raise FeishuExportError("ASSET_SOURCE_INVALID")
-            result = super().redirect_request(request, fp, code, msg, headers, new_url)
-            if result and (new.hostname or "").lower() != old_host:
-                result.remove_header("Cookie")
-            return result
-        except (ValueError, AttributeError):
-            raise FeishuExportError("ASSET_SOURCE_INVALID") from None
+def _asset_url(url):
+    parsed = urlsplit(url)
+    if (parsed.scheme != "https" or parsed.username or parsed.password or
+            parsed.port not in (None, 443) or not _allowed_host((parsed.hostname or "").lower())):
+        raise FeishuExportError("ASSET_SOURCE_INVALID")
+    return url
 
 
-def _download(urls, headers):
-    opener = urllib.request.build_opener(_FeishuRedirect())
-    for url in urls:
-        try:
-            parsed = urlsplit(url)
-            if parsed.scheme != "https" or not _allowed_host((parsed.hostname or "").lower()):
-                continue
-            request = urllib.request.Request(url, headers=headers)
-            with opener.open(request, timeout=30) as response:
-                final = urlsplit(response.geturl())
-                if final.scheme != "https" or not _allowed_host((final.hostname or "").lower()):
+def bounded_timeout_ms(deadline, maximum):
+    if deadline is None:
+        return maximum
+    remaining = int((deadline - time.monotonic()) * 1000)
+    if remaining <= 0:
+        raise FeishuExportError("TIME_BUDGET_EXHAUSTED")
+    return min(maximum, remaining)
+
+
+def _download(page, urls, headers, *, deadline=None):
+    # Use the browser cookie jar; validate every redirect before following it.
+    for candidate in urls:
+        url = candidate
+        for _ in range(6):
+            response = None
+            try:
+                _asset_url(url)
+                response = page.request.get(url, headers=headers, max_redirects=0,
+                                            timeout=bounded_timeout_ms(deadline, 30_000))
+                if response.status in (301, 302, 303, 307, 308):
+                    url = urljoin(url, response.headers.get("location", ""))
                     continue
-                data = response.read(MAX_ASSET_BYTES + 1)
+                if not response.ok:
+                    break
+                if int(response.headers.get("content-length", "0")) > MAX_ASSET_BYTES:
+                    raise FeishuExportError("ASSET_TOO_LARGE")
+                data = response.body()
                 if len(data) > MAX_ASSET_BYTES:
                     raise FeishuExportError("ASSET_TOO_LARGE")
                 mime = sniff_image_mime(data)
                 if mime and mime != "image/svg+xml":
                     return data, mime
-        except FeishuExportError:
-            raise
-        except Exception:
-            continue
+                break
+            except FeishuExportError:
+                raise
+            except Exception:
+                bounded_timeout_ms(deadline, 1)
+                break
+            finally:
+                if response is not None:
+                    response.dispose()
     raise FeishuExportError("ASSET_DOWNLOAD_FAILED")
 
 
-def _download_images(page, host, obj_token, image_items, board_items, sink):
-    stream_base = ("feishu.cn" if host.endswith(".feishu.cn") or host == "feishu.cn"
-                   else "larksuite.com" if host.endswith(".larksuite.com") or host == "larksuite.com"
-                   else ".".join(host.split(".")[1:]) if host.count(".") >= 2 else host)
-    urls = [f"https://{host}", f"https://internal-api-drive-stream.{stream_base}"]
-    try:
-        cookies = page.context.cookies(urls)
-    except Exception:
-        raise FeishuExportError("AUTH_REQUIRED") from None
-    cookie_header = "; ".join(
-        f"{item['name']}={item['value']}" for item in cookies
-        if isinstance(item, dict) and item.get("name") is not None and item.get("value") is not None
-    )
-    headers = {"User-Agent": "Mozilla/5.0", "Referer": f"https://{host}/",
-               "Origin": f"https://{host}"}
-    if cookie_header:
-        headers["Cookie"] = cookie_header
+def _download_images(page, host, obj_token, image_items, board_items, sink, *, deadline=None):
+    headers = {"Referer": f"https://{host}/", "Origin": f"https://{host}"}
 
     markdown_replacements = {}
     saved_tokens = {}
@@ -153,8 +149,8 @@ def _download_images(page, host, obj_token, image_items, board_items, sink):
                 host, token, item.get("mountToken") or obj_token, is_image=True,
                 width=item.get("width"), height=item.get("height"))
         else:
-            continue
-        data, mime = _download(candidates, headers)
+            raise FeishuExportError("ASSET_UNVERIFIED")
+        data, mime = _download(page, candidates, headers, deadline=deadline)
         relative = sink.save_image(data, mime, token=token)
         if token:
             saved_tokens[token] = relative
@@ -168,20 +164,20 @@ def _download_images(page, host, obj_token, image_items, board_items, sink):
     for item in board_items:
         token = str(item.get("token") or "")
         if not token:
-            continue
+            raise FeishuExportError("ASSET_UNVERIFIED")
         if token in saved_boards:
             board_replacements[f"<!--web-capture-board:{token}-->"] = (
                 f"![画板](<{saved_boards[token]}>)")
             continue
         candidates = media_download_urls(host, token, obj_token, is_image=True)
-        data, mime = _download(candidates, headers)
+        data, mime = _download(page, candidates, headers, deadline=deadline)
         relative = sink.save_image(data, mime, token="board:" + token)
         saved_boards[token] = relative
         board_replacements[f"<!--web-capture-board:{token}-->"] = f"![画板](<{relative}>)"
     return markdown_replacements, board_replacements
 
 
-def export_document(page, source_url, output_dir, *, zip_path=None):
+def export_document(page, source_url, output_dir, *, zip_path=None, deadline=None):
     """Use an existing managed page to export one native Feishu doc/Wiki.
 
     `page` must belong to the caller's existing browser session. The function
@@ -192,9 +188,10 @@ def export_document(page, source_url, output_dir, *, zip_path=None):
     output_dir = _prepare_output_dir(output_dir)
 
     try:
-        page.goto(source_url, wait_until="domcontentloaded", timeout=30_000)
-        host = _wait_ready(page)
-        data = evaluate_client_vars(page, timeout_ms=180_000)
+        page.goto(source_url, wait_until="domcontentloaded", timeout=bounded_timeout_ms(deadline, 30_000))
+        host = _wait_ready(page, bounded_timeout_ms(deadline, 25_000)/1000)
+        data = evaluate_client_vars(page, timeout_ms=bounded_timeout_ms(deadline, 180_000))
+        bounded_timeout_ms(deadline, 1)
     except FeishuExportError:
         raise
     except Exception:
@@ -217,11 +214,14 @@ def export_document(page, source_url, output_dir, *, zip_path=None):
     if not title or not rendered.get("markdown", "").strip():
         raise FeishuExportError("DOCUMENT_UNVERIFIED")
 
+    if rendered.get("unsupportedBlocks"):
+        raise FeishuExportError("DOCUMENT_UNSUPPORTED")
+
     sink = AssetSink(output_dir)
     try:
         image_replacements, board_replacements = _download_images(
             page, host, obj_token, rendered.get("images") or [],
-            rendered.get("boards") or [], sink)
+            rendered.get("boards") or [], sink, deadline=deadline)
         markdown = rendered["markdown"]
         for source, target in image_replacements.items():
             markdown = markdown.replace(source, target)
@@ -244,11 +244,19 @@ def export_document(page, source_url, output_dir, *, zip_path=None):
 
     package = Path(zip_path) if zip_path is not None else output_dir / "archive.zip"
     try:
-        artifact = create_package(document, source_url, title, package)
+        bounded_timeout_ms(deadline, 1)
+        artifact = create_package(document, _canonical_metadata_url(source_url), title, package,
+                                  expected_images=_saved_images(output_dir))
+    except FeishuExportError:
+        raise
     except Exception:
         raise FeishuExportError("PACKAGE_UNVERIFIED") from None
     return {"title": title, "package": artifact,
             "unsupported_blocks": rendered.get("unsupportedBlocks") or []}
+
+
+def _saved_images(output_dir):
+    return {p.relative_to(output_dir).as_posix() for p in (output_dir / "images").glob("*")}
 
 
 def _prepare_output_dir(output_dir):
@@ -301,6 +309,9 @@ def export_signed_payload(payload, source_url, output_dir, *, image_assets=None,
         raise
     except Exception:
         raise FeishuExportError("DOCUMENT_UNVERIFIED") from None
+
+    if rendered.get("unsupportedBlocks"):
+        raise FeishuExportError("DOCUMENT_UNSUPPORTED")
 
     try:
         sink = AssetSink(output_dir)
@@ -358,7 +369,10 @@ def export_signed_payload(payload, source_url, output_dir, *, image_assets=None,
 
     package = Path(zip_path) if zip_path is not None else output_dir / "archive.zip"
     try:
-        artifact = create_package(document, metadata_url, title, package)
+        artifact = create_package(document, metadata_url, title, package,
+                                  expected_images=_saved_images(output_dir))
+    except FeishuExportError:
+        raise
     except Exception:
         raise FeishuExportError("PACKAGE_UNVERIFIED") from None
     return {"title": title, "package": artifact,

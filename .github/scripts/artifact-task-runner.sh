@@ -40,7 +40,7 @@ DOCKER
 else
   docker build --quiet -t "$source_image" - <<'DOCKER'
 FROM mcr.microsoft.com/playwright/python:v1.59.0-noble@sha256:d8d9811a0e7cfac967f0c2f55d12b739087ae4b0808577b794c2a29ed5124938
-RUN pip install --no-cache-dir playwright==1.59.0
+RUN pip install --no-cache-dir playwright==1.59.0 Pillow==13.0.0
 DOCKER
 fi
 docker build --quiet -t "$upload_image" - <<'DOCKER'
@@ -60,7 +60,7 @@ common=(--rm --network "$network" --dns 1.1.1.1
 if ! docker run "${common[@]}" --tmpfs /tmp:rw,nosuid,nodev,size=512m --shm-size=512m \
   --volume "$task_dir/output:/output:rw" "$source_image" \
   python /app/artifact_task.py produce "$kind" /request.json /output 2>&1 |
-  grep -E '^ARTIFACT_TASK_(PRODUCE_OK|FAILED:(AUTH_REQUIRED|SOURCE_INVALID|SOURCE_REDIRECTED|DOCUMENT_UNAVAILABLE|DOCUMENT_UNVERIFIED|ASSET_UNVERIFIED|DIAGRAM_UNVERIFIED|PACKAGE_UNVERIFIED|MEDIA_RUNTIME_UNAVAILABLE|MEDIA_PROCESS_UNKNOWN|MEDIA_UNVERIFIED|MEDIA_PROCESS_FAILED|SCREENSHOT_FAILED|SCREENSHOT_UNVERIFIED|BROWSER_UNAVAILABLE))$'; then
+  grep -E '^ARTIFACT_TASK_(PRODUCE_OK|FAILED:[A-Z][A-Z0-9_]{0,79})$'; then
   echo "ARTIFACT_TASK_SOURCE_FAILED" >&2
   exit 2
 fi
