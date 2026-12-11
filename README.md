@@ -34,8 +34,11 @@ an already-managed Playwright page for native Feishu document/Wiki sources,
 converts supported blocks to Markdown, and saves referenced images, boards,
 and diagrams locally before packaging. It does not start a browser or manage
 login. It emits no HTML/PDF, attachments, or Sheet exports. Signed `fs-doc`
-block payloads have a generic converter, but fetching their signed source and
-media remains in the private Skill and is not wired into this exporter yet.
+payloads can be passed to `exporter.export_signed_payload` with already-fetched
+image and board bytes; that data-only path converts and packages them without
+login or network access. The private Skill still owns signed-source fetching,
+authentication, and media retrieval. Query strings are omitted from archive
+source metadata.
 `artifact_upload.py` uses the existing Session
 rclone configuration; identical remote content is skipped, different content
 is a conflict, and every new upload is read back and checked. It serializes

@@ -9,15 +9,16 @@ import re
 import time
 import urllib.request
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from markdown_package import create_package
 from feishu_export.assets import AssetSink, sniff_image_mime
 from feishu_export.client_vars import evaluate_client_vars, media_download_urls
 from feishu_export.convert.adapter import build_block_tree
 from feishu_export.convert.diagram import apply_diagram_svgs
+from feishu_export.convert.fs_doc_adapter import adapt_fs_doc_payload
 from feishu_export.convert.markdown import render_block_tree
-from feishu_export.convert.palette import extract_page_palette
+from feishu_export.convert.palette import empty_palette, extract_page_palette
 
 MAX_ASSET_BYTES = 64 * 1024 * 1024
 DOCUMENT_PATH = re.compile(r"^/(?:docx|docs|wiki)/[A-Za-z0-9_-]{8,}(?:/|$)")
@@ -188,16 +189,7 @@ def export_document(page, source_url, output_dir, *, zip_path=None):
     images/, then creates the fixed compact archive package.
     """
     _feishu_url(source_url)
-    output_dir = Path(output_dir)
-    try:
-        output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if output_dir.is_symlink() or not output_dir.is_dir() or any(output_dir.iterdir()):
-            raise FeishuExportError("OUTPUT_CONFLICT")
-        output_dir.chmod(0o700)
-    except FeishuExportError:
-        raise
-    except OSError:
-        raise FeishuExportError("OUTPUT_UNAVAILABLE") from None
+    output_dir = _prepare_output_dir(output_dir)
 
     try:
         page.goto(source_url, wait_until="domcontentloaded", timeout=30_000)
@@ -253,6 +245,120 @@ def export_document(page, source_url, output_dir, *, zip_path=None):
     package = Path(zip_path) if zip_path is not None else output_dir / "archive.zip"
     try:
         artifact = create_package(document, source_url, title, package)
+    except Exception:
+        raise FeishuExportError("PACKAGE_UNVERIFIED") from None
+    return {"title": title, "package": artifact,
+            "unsupported_blocks": rendered.get("unsupportedBlocks") or []}
+
+
+def _prepare_output_dir(output_dir):
+    output_dir = Path(output_dir)
+    try:
+        output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if output_dir.is_symlink() or not output_dir.is_dir() or any(output_dir.iterdir()):
+            raise FeishuExportError("OUTPUT_CONFLICT")
+        output_dir.chmod(0o700)
+    except FeishuExportError:
+        raise
+    except OSError:
+        raise FeishuExportError("OUTPUT_UNAVAILABLE") from None
+    return output_dir
+
+
+def _canonical_metadata_url(source_url):
+    """Drop source query tokens from archive metadata while preserving identity."""
+    try:
+        parsed = urlsplit(source_url)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username or
+                parsed.password or parsed.fragment or parsed.port not in (None, 443)):
+            raise FeishuExportError("SOURCE_INVALID")
+        return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+    except (TypeError, ValueError, UnicodeError):
+        raise FeishuExportError("SOURCE_INVALID") from None
+
+
+def export_signed_payload(payload, source_url, output_dir, *, image_assets=None,
+                          board_assets=None, palette=None, zip_path=None):
+    """Package a signed FS-doc payload already fetched by the private Skill.
+
+    This boundary is intentionally data-only: it performs no login, token
+    extraction, HTTP request, or browser-profile access. ``image_assets`` and
+    ``board_assets`` map referenced block tokens to ``(bytes, mime_type)``.
+    Only referenced assets are copied into the compact Markdown archive.
+    """
+    metadata_url = _canonical_metadata_url(source_url)
+    output_dir = _prepare_output_dir(output_dir)
+    try:
+        adapted = adapt_fs_doc_payload(payload, palette if palette is not None else empty_palette())
+        title = str(adapted.get("title") or "").strip()
+        if not title:
+            raise FeishuExportError("DOCUMENT_UNVERIFIED")
+        rendered = render_block_tree(adapted["tree"])
+        markdown = rendered.get("markdown") or ""
+        if not markdown.strip():
+            raise FeishuExportError("DOCUMENT_UNVERIFIED")
+    except FeishuExportError:
+        raise
+    except Exception:
+        raise FeishuExportError("DOCUMENT_UNVERIFIED") from None
+
+    try:
+        sink = AssetSink(output_dir)
+        image_assets = image_assets or {}
+        board_assets = board_assets or {}
+        image_replacements = {}
+        saved_tokens = {}
+        for item in rendered.get("images") or []:
+            token = str(item.get("token") or "")
+            if not token:
+                raise FeishuExportError("ASSET_UNVERIFIED")
+            if token not in saved_tokens:
+                asset = image_assets.get(token)
+                if not isinstance(asset, (tuple, list)) or len(asset) != 2:
+                    raise FeishuExportError("ASSET_DOWNLOAD_FAILED")
+                saved_tokens[token] = sink.save_image(asset[0], asset[1], token=token)
+            image_replacements[f"feishu-asset://{token}"] = saved_tokens[token]
+            original = str(item.get("url") or "")
+            if original:
+                image_replacements[original] = saved_tokens[token]
+        for source, target in image_replacements.items():
+            markdown = markdown.replace(source, target)
+
+        board_replacements = {}
+        saved_boards = {}
+        for item in rendered.get("boards") or []:
+            token = str(item.get("token") or "")
+            if not token:
+                raise FeishuExportError("ASSET_UNVERIFIED")
+            if token not in saved_boards:
+                asset = board_assets.get(token)
+                if not isinstance(asset, (tuple, list)) or len(asset) != 2:
+                    raise FeishuExportError("ASSET_DOWNLOAD_FAILED")
+                saved_boards[token] = sink.save_image(asset[0], asset[1], token="board:" + token)
+            board_replacements[f"<!--web-capture-board:{token}-->"] = (
+                f"![画板](<{saved_boards[token]}>)")
+        for source, target in board_replacements.items():
+            markdown = markdown.replace(source, target)
+
+        diagram_result = apply_diagram_svgs(
+            markdown, rendered.get("diagrams") or [], sink=sink)
+        expected_diagrams = {
+            item.get("blockId") for item in rendered.get("diagrams") or []
+            if item.get("blockId")
+        }
+        if len(diagram_result.get("images") or []) != len(expected_diagrams):
+            raise FeishuExportError("DIAGRAM_UNVERIFIED")
+        document = output_dir / "document.md"
+        with document.open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(diagram_result["markdown"])
+    except FeishuExportError:
+        raise
+    except Exception:
+        raise FeishuExportError("ASSET_UNVERIFIED") from None
+
+    package = Path(zip_path) if zip_path is not None else output_dir / "archive.zip"
+    try:
+        artifact = create_package(document, metadata_url, title, package)
     except Exception:
         raise FeishuExportError("PACKAGE_UNVERIFIED") from None
     return {"title": title, "package": artifact,

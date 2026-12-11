@@ -177,6 +177,52 @@ class FeishuExportTests(unittest.TestCase):
         self.assertIn("# Chapter", markdown)
         self.assertIn("**Body**", markdown)
 
+    def test_signed_payload_export_packages_only_referenced_assets(self):
+        payload = {"blocks": {
+            "blockId": "root", "type": 1,
+            "blockAttr": {"page": {"elements": [{"text_run": {"content": "Signed title"}}]}},
+            "childrens": [
+                {"blockId": "heading", "type": 3,
+                 "blockAttr": {"heading1": {"elements": [{"text_run": {"content": "Chapter"}}]}}},
+                {"blockId": "image-block", "type": 27,
+                 "blockAttr": {"image": {"token": "image-token", "name": "lesson image"}}},
+                {"blockId": "board-block", "type": 43,
+                 "blockAttr": {"board": {"token": "board-token"}}},
+            ],
+        }}
+        png = b"\x89PNG\r\n\x1a\nfixture"
+        output = self.root / "signed"
+        result = exporter.export_signed_payload(
+            payload,
+            "https://yitang.top/fs-doc/acl12345/doc12345?fromAcl=lesson-founder",
+            output,
+            image_assets={"image-token": (png, "image/png")},
+            board_assets={"board-token": (png, "image/png")},
+            palette=empty_palette(),
+        )
+        with zipfile.ZipFile(result["package"]["path"]) as archive:
+            self.assertEqual(4, len(archive.namelist()))
+            self.assertIn("# Chapter", archive.read("document.md").decode())
+            body = archive.read("document.md").decode()
+            self.assertIn("![lesson image](<images/", body)
+            self.assertIn("![画板](<images/", body)
+            meta = json.loads(archive.read("structure/meta.json"))
+            self.assertEqual("https://yitang.top/fs-doc/acl12345/doc12345", meta["sourceUrl"])
+            self.assertEqual("Signed title", meta["title"])
+            self.assertNotIn("fromAcl", meta["sourceUrl"])
+
+    def test_signed_payload_export_rejects_missing_referenced_image(self):
+        payload = {"blocks": {
+            "blockId": "root", "type": 1,
+            "blockAttr": {"page": {"elements": [{"text_run": {"content": "Signed title"}}]}},
+            "childrens": [{"blockId": "image-block", "type": 27,
+                           "blockAttr": {"image": {"token": "missing-image"}}}],
+        }}
+        with self.assertRaisesRegex(exporter.FeishuExportError, "ASSET_DOWNLOAD_FAILED"):
+            exporter.export_signed_payload(
+                payload, "https://yitang.top/fs-doc/acl12345/doc12345",
+                self.root / "missing", palette=empty_palette())
+
 
 if __name__ == "__main__":
     unittest.main()
