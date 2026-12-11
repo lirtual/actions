@@ -48,6 +48,19 @@ class MediaDownloadTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_runtime_uses_native_version_flag_for_ffmpeg_and_ffprobe(self):
+        calls = []
+        def run(argv, **kwargs):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0, b"")
+        for command in ("/usr/bin/ffmpeg", "/usr/bin/ffprobe", "/usr/bin/yt-dlp"):
+            self.assertEqual(command, media._tool(command, runner=run))
+        self.assertEqual([
+            ["/usr/bin/ffmpeg", "-version"],
+            ["/usr/bin/ffprobe", "-version"],
+            ["/usr/bin/yt-dlp", "--version"],
+        ], calls)
+
     def test_source_validation_allows_signed_https_but_rejects_private_targets(self):
         value = "https://media.example.org/stream.m3u8?sig=synthetic"
         self.assertEqual(value, media.validate_source_url(value, resolve=False))

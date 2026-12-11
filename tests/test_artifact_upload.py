@@ -34,6 +34,8 @@ class FakeRclone:
         self.files = {}
         self.calls = []
         self.fail_after_write = False
+        self.fail_before_write = False
+        self.fail_listing = False
         self.hashes = True
 
     def run(self, argv, **kwargs):
@@ -42,6 +44,8 @@ class FakeRclone:
         if args[0] == "mkdir":
             return subprocess.CompletedProcess(argv, 0)
         if args[0] == "lsjson":
+            if self.fail_listing:
+                return subprocess.CompletedProcess(argv, 1, b"")
             directory = args[1].split(":", 1)[1]
             rows = []
             prefix = directory + "/"
@@ -54,6 +58,8 @@ class FakeRclone:
                     rows.append(row)
             return subprocess.CompletedProcess(argv, 0, json.dumps(rows).encode())
         if args[0] == "copyto":
+            if self.fail_before_write:
+                return subprocess.CompletedProcess(argv, 1)
             source, destination = args[1:]
             target = destination.split(":", 1)[1]
             # Simulate rclone's normal replace behavior. The caller must have
@@ -112,6 +118,19 @@ class ArtifactUploadTests(unittest.TestCase):
         target = "koofr:Downloads/spec200/archive.zip"
         self.backend.fail_after_write = True
         self.assertEqual("verified", self.store.upload(self.source, target))
+
+    def test_failed_remote_listing_never_uploads(self):
+        self.backend.fail_listing = True
+        with self.assertRaisesRegex(UploadError, "REMOTE_UNKNOWN"):
+            self.store.upload(self.source, "koofr:Downloads/spec200/archive.zip")
+        self.assertFalse(any(call[0] == "copyto" for call in self.backend.calls))
+
+    def test_unconfirmed_upload_is_not_retried(self):
+        self.backend.fail_before_write = True
+        with self.assertRaisesRegex(UploadError, "REMOTE_UNKNOWN"):
+            self.store.upload(self.source, "koofr:Downloads/spec200/archive.zip")
+        self.assertEqual(1, sum(call[0] == "copyto" for call in self.backend.calls))
+        self.assertEqual({}, self.backend.files)
 
     def test_same_local_target_is_locked_before_remote_operations(self):
         target = "koofr:Downloads/spec200/archive.zip"

@@ -1,6 +1,7 @@
 """Screenshot flow tests use a fake Playwright adapter and synthetic PNG bytes."""
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -104,6 +105,35 @@ class FakePlaywright:
 
 
 class WebScreenshotTests(unittest.TestCase):
+    def test_prepare_fresh_environment_reuses_installed_chrome(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            calls = []
+
+            def run(argv, **kwargs):
+                calls.append(argv)
+                return subprocess.CompletedProcess(argv, 0, b"")
+
+            with patch.object(screenshot.subprocess, "run", side_effect=run), \
+                    patch.object(screenshot.shutil, "which", return_value="/usr/bin/google-chrome-stable"):
+                screenshot.prepare_playwright(Path(temporary) / "fresh")
+            self.assertEqual(["-m", "venv"], calls[0][1:3])
+            self.assertTrue(any("playwright==" + screenshot.PLAYWRIGHT_VERSION in call for call in calls))
+            self.assertFalse(any("chromium" in call for call in calls))
+
+    def test_prepare_fresh_environment_without_chrome_installs_chromium(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            calls = []
+
+            def run(argv, **kwargs):
+                calls.append(argv)
+                return subprocess.CompletedProcess(argv, 0, b"")
+
+            with patch.object(screenshot.subprocess, "run", side_effect=run), \
+                    patch.object(screenshot.shutil, "which", return_value=None):
+                screenshot.prepare_playwright(Path(temporary) / "fresh")
+            self.assertEqual(["-m", "venv"], calls[0][1:3])
+            self.assertEqual(["-m", "playwright", "install", "chromium"], calls[-1][1:])
+
     def test_rejects_http_and_private_targets(self):
         for url in ("http://example.org", "https://127.0.0.1", "https://localhost/a"):
             with self.subTest(url=url), self.assertRaises(screenshot.ScreenshotError):

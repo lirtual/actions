@@ -75,11 +75,14 @@ def prepare_playwright(home=None, timeout=180):
     try:
         base.mkdir(mode=0o700, parents=True, exist_ok=True)
         base.chmod(0o700)
-        version = subprocess.run([str(python), "-c",
-                                  "import playwright; from importlib.metadata import version; print(version('playwright'))"],
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                 stderr=subprocess.DEVNULL, timeout=10, check=False)
-        if version.returncode != 0 or version.stdout.decode("ascii", "ignore").strip() != PLAYWRIGHT_VERSION:
+        version = None
+        if python.is_file():
+            version = subprocess.run([str(python), "-c",
+                                      "import playwright; from importlib.metadata import version; print(version('playwright'))"],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, timeout=10, check=False)
+        if (version is None or version.returncode != 0 or
+                version.stdout.decode("ascii", "ignore").strip() != PLAYWRIGHT_VERSION):
             if venv.exists():
                 shutil.rmtree(venv)
             subprocess.run([sys.executable, "-m", "venv", str(venv)],
@@ -89,10 +92,11 @@ def prepare_playwright(home=None, timeout=180):
                             "--no-input", "playwright==" + PLAYWRIGHT_VERSION],
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=timeout, check=True)
-        subprocess.run([str(python), "-m", "playwright", "install", "chromium"],
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=timeout, check=True,
-                       env={**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(browser)})
+        if not shutil.which("google-chrome-stable"):
+            subprocess.run([str(python), "-m", "playwright", "install", "chromium"],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=timeout, check=True,
+                           env={**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(browser)})
         return str(python), str(browser)
     except Exception:
         raise ScreenshotError("BROWSER_UNAVAILABLE") from None
@@ -175,6 +179,7 @@ def capture_screenshot(url, output_file, full_page=True, timeout_ms=30_000,
         temp_path = Path(temp.name)
         temp.close()
         os.chmod(temp_path, 0o600)
+        launch_options = {"headless": True}
         if playwright_factory is None:
             base = Path.home() / ".local/share/session-actions/screenshot"
             os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(base / "browsers"))
@@ -182,8 +187,10 @@ def capture_screenshot(url, output_file, full_page=True, timeout_ms=30_000,
                 sys.path.insert(0, str(site_packages))
             from playwright.sync_api import sync_playwright
             playwright_factory = sync_playwright
+            if shutil.which("google-chrome-stable"):
+                launch_options["channel"] = "chrome"
         with playwright_factory() as playwright:
-            browser = playwright.chromium.launch(headless=True)
+            browser = playwright.chromium.launch(**launch_options)
             try:
                 context = browser.new_context(accept_downloads=False,
                                               ignore_https_errors=False)

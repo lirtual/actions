@@ -70,7 +70,7 @@ def _safe_child_env():
 
 def _tool(command, runner=subprocess.run):
     try:
-        result = runner([command, "-version" if command.endswith("ffmpeg") else "--version"],
+        result = runner([command, "-version" if Path(command).name in {"ffmpeg", "ffprobe"} else "--version"],
                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                         stderr=subprocess.DEVNULL, timeout=10, check=False,
                         env=_safe_child_env())
