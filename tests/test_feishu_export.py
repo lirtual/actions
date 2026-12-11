@@ -4,6 +4,8 @@ from io import BytesIO
 from PIL import Image
 from pathlib import Path
 import sys
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch, Mock
@@ -12,6 +14,7 @@ import zipfile
 SCRIPTS = Path(__file__).resolve().parents[1] / ".github/scripts"
 sys.path.insert(0, str(SCRIPTS))
 from feishu_export import exporter
+from feishu_export.client_vars import FETCH_CLIENT_VARS_FROM_PAGE_JS
 from feishu_export.convert.fs_doc_adapter import adapt_fs_doc_payload
 from feishu_export.convert.markdown import render_block_tree
 from feishu_export.convert.palette import empty_palette
@@ -94,6 +97,45 @@ class FeishuExportTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js for actual page JavaScript")
+    def test_page_response_shape_controls_real_export(self):
+        initial = _data()["data"]
+        valid_end = {"code": 0, "data": {"block_map": {}, "has_more": False}}
+        malformed = [{"code": 0}, {"code": 0, "data": None}, {"code": 0, "data": {}},
+                     {"code": 0, "data": {"block_map": {}}},
+                     {"code": 0, "data": {"block_map": {}, "has_more": "false"}},
+                     {"code": 0, "data": {"block_map": None, "has_more": False}}]
+        # Exercise both main and skipped-subtree pagination with the actual JS.
+        for branch, flags in [("main", {"has_more": True, "cursor": "next"}),
+                              ("subtree", {"has_more": False, "skip_blocks": ["heading"]})]:
+            first = {"code": 0, "data": {**initial, **flags}}
+            for index, page in enumerate(malformed + [valid_end]):
+                with self.subTest(branch=branch, page=page):
+                    script = (
+                        'global.location={href:"https://tenant.feishu.cn/docx/abcdefgh1234"};'
+                        'global.document={title:"Fixture"};'
+                        f'let first={json.dumps(first)}, next={json.dumps(page)}, calls=0;'
+                        'global.fetch=async()=>({ok:true,json:async()=>++calls===1?first:next});'
+                        f'({FETCH_CLIENT_VARS_FROM_PAGE_JS})().then(r=>console.log(JSON.stringify(r)));'
+                    )
+                    run = subprocess.run(["node", "-"], input=script, text=True, capture_output=True,
+                                         check=True, timeout=10)
+                    data = json.loads(run.stdout)
+                    target = self.root/f"{branch}-{index}"
+                    if page == valid_end:
+                        self.assertIs(data["paginationComplete"], True)
+                        with patch.object(exporter, "extract_page_palette", return_value={}):
+                            exporter.export_document(FakePage(data),
+                                "https://tenant.feishu.cn/docx/abcdefgh1234", target)
+                        self.assertTrue((target/"archive.zip").is_file())
+                    else:
+                        self.assertIs(data["paginationComplete"], False)
+                        self.assertTrue(data["gaps"])
+                        with self.assertRaisesRegex(exporter.FeishuExportError, "DOCUMENT_INCOMPLETE"):
+                            exporter.export_document(FakePage(data),
+                                "https://tenant.feishu.cn/docx/abcdefgh1234", target)
+                        self.assertFalse((target/"archive.zip").exists())
 
     def test_partial_pagination_never_packages_document(self):
         for index, change in enumerate([

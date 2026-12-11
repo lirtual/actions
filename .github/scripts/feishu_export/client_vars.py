@@ -52,6 +52,16 @@ async () => {
     return '';
   };
 
+  // Never interpret absent or malformed page data as an explicit end.
+  const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const pageData = (response) => {
+    const data = response?.data;
+    if (response?.code !== 0 || !isObject(data) ||
+        !isObject(data.block_map) || typeof data.has_more !== 'boolean' ||
+        (data.skip_blocks != null && !Array.isArray(data.skip_blocks))) return null;
+    return data;
+  };
+
   const getJson = async (path) => {
     const res = await fetch(path, {
       credentials: 'include',
@@ -160,7 +170,11 @@ async () => {
       return { ok: false, abort: 'unavailable', message: `client_vars 失败：${msg}` };
     }
 
-    const data = { ...(first.data ?? {}) };
+    const initial = pageData(first);
+    if (!initial) {
+      return { ok: false, abort: 'unavailable', message: 'client_vars 缺少有效分页数据。' };
+    }
+    const data = { ...initial };
     const blockMap = { ...(data.block_map ?? {}) };
     const skipped = new Set(
       Array.isArray(data.skip_blocks) ? data.skip_blocks.map(String) : []
@@ -216,8 +230,8 @@ async () => {
             const page = await getJson(
               `/space/api/docx/pages/client_vars?id=${resolved.objToken}&${v.q}${wikiPart}`
             );
-            if (page?.code != null && page.code !== 0) break;
-            const cand = page?.data ?? {};
+            const cand = pageData(page);
+            if (!cand) break;
             const fresh = Object.keys(cand.block_map || {}).filter((id) => !(id in blockMap)).length;
             const nextCursor = cand.cursor ?? firstCursorOf(cand.next_cursors);
             if (fresh > 0 || !cand.has_more || (nextCursor && nextCursor !== cursor && nextCursor !== next)) {
@@ -276,8 +290,7 @@ async () => {
                 subCursor
               )}&limit=239${wikiPart}`
             );
-            if (page?.code != null && page.code !== 0) break;
-            pd = page?.data ?? {};
+            pd = pageData(page);
             break;
           } catch (error) {
             if (attempt === 2) break;
