@@ -116,6 +116,8 @@ def signed_status_payload(attempt, stage):
     # override. The signed physical Ready is the first/only D1 freeze.
     if os.getenv("GITHUB_WORKFLOW") in ("ubuntu", "windows", "code-server", "chrome"):
         payload["durationMinutes"] = session_duration_minutes()
+    if os.getenv("GITHUB_WORKFLOW") in ("ubuntu", "windows", "code-server", "chrome", "openlist"):
+        payload["deadlineAt"] = session_deadline() * 1000
     # The tunnel script is the sole source; never take a caller input or
     # synthesize a public URL. Tailnet-only Sessions have no such file.
     temp = pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
@@ -175,6 +177,52 @@ def assert_status(stage):
             raise ValueError("signed " + stage + " unavailable")
         time.sleep(5)
     raise ValueError("signed " + stage + " unavailable")
+
+
+def submit_result():
+    """Submit one bounded, signed Task receipt without replaying an uncertain POST."""
+    attempt, audience, claim = configuration()
+    path = pathlib.Path(os.environ.get("TASK_RESULT_FILE", ""))
+    temp = pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    if path.parent.resolve() != temp or path.is_symlink():
+        raise SafeProtocolError("result_file_invalid")
+    st = path.lstat()
+    current_uid = getattr(os, "getuid", None)
+    owner_matches = current_uid is None or getattr(st, "st_uid", None) == current_uid()
+    private_mode = os.name == "nt" or stat.S_IMODE(st.st_mode) == 0o600
+    if not (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and owner_matches
+            and private_mode and st.st_size <= 4096):
+        raise SafeProtocolError("result_file_invalid")
+    try:
+        result = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        raise SafeProtocolError("result_file_invalid") from None
+    if type(result) is not dict:
+        raise SafeProtocolError("result_shape_invalid")
+    payload = json.dumps({"attemptId": attempt, "result": result},
+                         separators=(",", ":")).encode("utf-8")
+    if len(payload) > 4096:
+        raise SafeProtocolError("result_too_large")
+    jwt = github_token(audience)
+    request = urllib.request.Request(
+        claim[:-len("/claim")] + "/result", data=payload, method="POST",
+        headers={"Authorization": "Bearer " + jwt,
+                 "Content-Type": "application/json"},
+    )
+    try:
+        with OPENER.open(request, timeout=20) as response:
+            accepted = json.load(response)
+            if response.status != 200 or type(accepted) is not dict or accepted.get("result") not in (
+                    "recorded", "already_recorded"):
+                raise ValueError("result refused")
+    except urllib.error.HTTPError as failure:
+        code = failure.code
+        failure.close()
+        raise SafeProtocolError("result_http_" + str(code)) from None
+    except Exception:
+        # A lost response may follow a committed receipt; never replay it.
+        raise SafeProtocolError("result_unconfirmed") from None
+    print("Signed bounded Task result submitted")
 
 
 def start_file():
@@ -245,10 +293,12 @@ def ready_timestamp():
         return None
 
 
+def session_deadline():
+    return recorded_start() + 60 * session_duration_minutes()
+
+
 def hold():
-    minutes = session_duration_minutes()
-    start_time = recorded_start()
-    end = start_time + 60 * minutes
+    end = session_deadline()
     print("Session bounded hold started; GitHub Job timeout remains authoritative")
     if os.getenv("GITHUB_WORKFLOW") == "ubuntu":
         from session_idle import hold_until, reviewed_runner
@@ -271,7 +321,7 @@ def hold():
 def main():
     try:
         if len(sys.argv) != 2:
-            raise ValueError("expected start, claim, ready, or hold")
+            raise ValueError("expected start, claim, ready, hold, or result")
         mode = sys.argv[1]
         if mode == "start":
             start()
@@ -282,6 +332,8 @@ def main():
             mark_ready()
         elif mode == "hold":
             hold()
+        elif mode == "result":
+            submit_result()
         else:
             raise ValueError("invalid operation")
     except SafeProtocolError as failure:
