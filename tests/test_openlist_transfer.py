@@ -207,9 +207,11 @@ class OpenListTransferTests(unittest.TestCase):
     def test_destination_preflight_before_download_and_conflict_check_after_download(self):
         api = FakeAPI()
         # Large directories only need the first page for access preflight.
-        with mock.patch.object(api, "list_page", side_effect=lambda path, page:
-                               (api.calls.append(("list_page", path, page)) or
-                                ([{"name": str(i)} for i in range(100)], 200))):
+        def first_page(path, page):
+            api.calls.append(("list_page", path, page))
+            return [{"name": str(i)} for i in range(100)], 200
+
+        with mock.patch.object(api, "list_page", side_effect=first_page):
             self.run_fake(api)
         names = [call[0] for call in api.calls]
         self.assertEqual(names.count("list_page"), 1)
