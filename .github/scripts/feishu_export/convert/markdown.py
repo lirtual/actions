@@ -184,7 +184,8 @@ def _render_image(block, ctx) -> str:
             "height": image.get("height"),
             "mimeType": image.get("mimeType") or image.get("mime_type"),
         })
-        src = real_url if local else f"feishu-asset://{token}"
+        # Token identity is authoritative even when distinct images share a URL.
+        src = f"feishu-asset://{token}"
         return markdown_image(name, src)
     if real_url:
         ctx["images"].append({"token": "", "url": real_url, "name": name})

@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
-from markdown_package import create_package
+from markdown_package import IMAGE, create_package
 from feishu_export.assets import AssetSink, sniff_image_mime
 from feishu_export.client_vars import evaluate_client_vars, media_download_urls
 from feishu_export.convert.adapter import build_block_tree
@@ -129,6 +129,19 @@ def _download(page, urls, headers, *, deadline=None):
     raise FeishuExportError("ASSET_DOWNLOAD_FAILED")
 
 
+def _replace_image_references(markdown, replacements):
+    """Resolve exact Markdown image destinations, not substrings or body text."""
+    def replace(match):
+        index = 1 if match.group(1) is not None else 2
+        target = replacements.get(match.group(index))
+        if target is None:
+            return match.group(0)
+        start, end = match.span(index)
+        return (match.group(0)[:start-match.start()] + target
+                + match.group(0)[end-match.start():])
+    return IMAGE.sub(replace, markdown)
+
+
 def _download_images(page, host, obj_token, image_items, board_items, sink, *, deadline=None):
     headers = {"Referer": f"https://{host}/", "Origin": f"https://{host}"}
 
@@ -139,8 +152,6 @@ def _download_images(page, host, obj_token, image_items, board_items, sink, *, d
         original = str(item.get("url") or "")
         if token and token in saved_tokens:
             markdown_replacements[f"feishu-asset://{token}"] = saved_tokens[token]
-            if original:
-                markdown_replacements[original] = saved_tokens[token]
             continue
         if original.startswith("http"):
             candidates = [original]
@@ -156,7 +167,7 @@ def _download_images(page, host, obj_token, image_items, board_items, sink, *, d
             saved_tokens[token] = relative
         if token:
             markdown_replacements[f"feishu-asset://{token}"] = relative
-        if original:
+        elif original:
             markdown_replacements[original] = relative
 
     board_replacements = {}
@@ -225,8 +236,7 @@ def export_document(page, source_url, output_dir, *, zip_path=None, deadline=Non
             page, host, obj_token, rendered.get("images") or [],
             rendered.get("boards") or [], sink, deadline=deadline)
         markdown = rendered["markdown"]
-        for source, target in image_replacements.items():
-            markdown = markdown.replace(source, target)
+        markdown = _replace_image_references(markdown, image_replacements)
         for source, target in board_replacements.items():
             markdown = markdown.replace(source, target)
         diagram_result = apply_diagram_svgs(
@@ -331,11 +341,7 @@ def export_signed_payload(payload, source_url, output_dir, *, image_assets=None,
                     raise FeishuExportError("ASSET_DOWNLOAD_FAILED")
                 saved_tokens[token] = sink.save_image(asset[0], asset[1], token=token)
             image_replacements[f"feishu-asset://{token}"] = saved_tokens[token]
-            original = str(item.get("url") or "")
-            if original:
-                image_replacements[original] = saved_tokens[token]
-        for source, target in image_replacements.items():
-            markdown = markdown.replace(source, target)
+        markdown = _replace_image_references(markdown, image_replacements)
 
         board_replacements = {}
         saved_boards = {}

@@ -321,6 +321,41 @@ class FeishuExportTests(unittest.TestCase):
             self.assertEqual("Signed title", meta["title"])
             self.assertNotIn("fromAcl", meta["sourceUrl"])
 
+    def test_signed_shared_image_url_preserves_distinct_token_identity(self):
+        import hashlib
+        from markdown_package import IMAGE
+        url = "https://cdn.example.org/shared.png"
+        payload = {"blocks": {
+            "blockId": "root", "type": 1,
+            "blockAttr": {"page": {"elements": [{"text_run": {"content": "Fixture"}}]}},
+            "childrens": [
+                {"blockId": "a", "type": 27, "blockAttr": {"image":
+                    {"token":"fixture","cdnUrl":url,"name":"first"}}},
+                {"blockId": "b", "type": 27, "blockAttr": {"image":
+                    {"token":"fixture-long","cdnUrl":url,"name":"second"}}},
+            ],
+        }}
+        rendered = render_block_tree(adapt_fs_doc_payload(payload,empty_palette())["tree"])
+        self.assertEqual([url,url],[x["url"] for x in rendered["images"]])
+        second = BytesIO()
+        Image.new("RGB",(2,2),"black").save(second,format="PNG")
+        result = exporter.export_signed_payload(
+            payload,"https://yitang.top/fs-doc/acl12345/doc12345",self.root/"aliases",
+            image_assets={"fixture":(PNG,"image/png"),"fixture-long":(second.getvalue(),"image/png")},
+            palette=empty_palette())
+        with zipfile.ZipFile(result["package"]["path"]) as archive:
+            refs = [m.group(1) or m.group(2) for m in IMAGE.finditer(archive.read("document.md").decode())]
+            self.assertEqual(["images/"+hashlib.sha256(t.encode()).hexdigest()+".png"
+                              for t in ("fixture","fixture-long")],refs)
+            self.assertEqual(PNG,archive.read(refs[0]))
+            self.assertEqual(second.getvalue(),archive.read(refs[1]))
+
+    def test_image_replacement_does_not_modify_body_or_prefixes(self):
+        raw = "feishu-asset://a ![first](<feishu-asset://a>) ![long](<feishu-asset://ab>)"
+        self.assertEqual("feishu-asset://a ![first](<images/one.png>) ![long](<images/two.png>)",
+            exporter._replace_image_references(raw,{"feishu-asset://a":"images/one.png",
+                                                    "feishu-asset://ab":"images/two.png"}))
+
     def test_signed_payload_export_rejects_missing_referenced_image(self):
         payload = {"blocks": {
             "blockId": "root", "type": 1,
