@@ -23,6 +23,7 @@ from download_destination import approved_remote_path
 REMOTE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}\Z")
 BLOCK = 1024 * 1024
 MAX_LISTING = 8 * 1024 * 1024
+MAX_TRANSFER_SECONDS = 5 * 60 * 60  # fixed Ubuntu Session lifetime
 
 
 class UploadError(ValueError):
@@ -83,7 +84,7 @@ def approved_target(remote_path):
 
 class RcloneArtifactStore:
     def __init__(self, executable, config, remote, run=subprocess.run,
-                 popen=subprocess.Popen):
+                 popen=subprocess.Popen, deadline=None):
         if (not isinstance(executable, str) or not os.path.isabs(executable) or
                 not os.path.isfile(executable) or
                 not isinstance(remote, str) or REMOTE.fullmatch(remote) is None):
@@ -100,15 +101,23 @@ class RcloneArtifactStore:
         self.remote = remote
         self.run = run
         self.popen = popen
+        self.deadline = (time.monotonic() + MAX_TRANSFER_SECONDS
+                         if deadline is None else min(deadline, time.monotonic() + MAX_TRANSFER_SECONDS))
 
-    def _run(self, args, output=False):
+    def _remaining(self, limit=MAX_TRANSFER_SECONDS):
+        remaining = min(limit, self.deadline - time.monotonic())
+        if remaining <= 0:
+            raise UploadError("REMOTE_UNKNOWN")
+        return remaining
+
+    def _run(self, args, output=False, limit=60):
         try:
             result = self.run(
                 [self.executable, "--config", self.config, "--retries", "1",
                  "--low-level-retries", "1", "--log-level", "ERROR", *args],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE if output else subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, timeout=60, check=False)
+                stderr=subprocess.DEVNULL, timeout=self._remaining(limit), check=False)
         except (OSError, subprocess.TimeoutExpired):
             raise UploadError("REMOTE_UNKNOWN") from None
         if result.returncode != 0:
@@ -141,7 +150,9 @@ class RcloneArtifactStore:
             if isinstance(md5, str) and re.fullmatch(r"[0-9a-fA-F]{32}", md5):
                 return {"size": row["Size"], "md5": md5.lower()}
         # A missing provider hash is not evidence of absence or equality.
+        process = None
         try:
+            self._remaining()
             process = self.popen(
                 [self.executable, "--config", self.config, "--retries", "1",
                  "--low-level-retries", "1", "--log-level", "ERROR", "cat",
@@ -150,30 +161,40 @@ class RcloneArtifactStore:
                 stderr=subprocess.DEVNULL)
             digest = hashlib.md5(usedforsecurity=False)
             size = 0
-            deadline = time.monotonic() + 60
             while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or not select.select([process.stdout], [], [], remaining)[0]:
-                    process.kill()
-                    process.wait()
+                if not select.select([process.stdout], [], [], self._remaining())[0]:
                     raise UploadError("REMOTE_UNKNOWN")
                 block = os.read(process.stdout.fileno(), BLOCK)
                 if not block:
                     break
                 digest.update(block)
                 size += len(block)
-            status = process.wait(timeout=60)
-            process.stdout.close()
+            status = process.wait(timeout=self._remaining())
         except (OSError, subprocess.TimeoutExpired):
-            if "process" in locals() and process.poll() is None:
-                process.kill()
-                process.wait()
-            if "process" in locals() and process.stdout:
-                process.stdout.close()
             raise UploadError("REMOTE_UNKNOWN") from None
+        finally:
+            if process is not None:
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
+                process.stdout.close()
         if status != 0:
             raise UploadError("REMOTE_UNKNOWN")
         return {"size": size, "md5": digest.hexdigest()}
+
+    def inspect(self, remote_path):
+        """Read the actual remote fingerprint; return None only after a successful listing."""
+        remote, directory, filename = approved_target(remote_path)
+        if remote != self.remote:
+            raise UploadError("DESTINATION_UNVERIFIED")
+        aliases = [r for r in self._list(directory) if r["Path"].casefold() == filename.casefold()]
+        if len(aliases) > 1:
+            raise UploadError("REMOTE_UNVERIFIED")
+        if not aliases:
+            return None
+        if aliases[0]["Path"] != filename:
+            raise UploadError("DESTINATION_CONFLICT")
+        return self._remote_fingerprint(directory + "/" + filename, aliases[0])
 
     def upload(self, local_file, remote_path):
         """Create the target when absent, skip exact matches, reject conflicts.
@@ -215,14 +236,8 @@ class RcloneArtifactStore:
                 self._run(["mkdir", self.remote + ":" + directory])
             except UploadError:
                 raise UploadError("REMOTE_UNKNOWN") from None
-            rows = self._list(directory)
-            aliases = [r for r in rows if r["Path"].casefold() == filename.casefold()]
-            if len(aliases) > 1:
-                raise UploadError("REMOTE_UNVERIFIED")
-            if aliases:
-                if aliases[0]["Path"] != filename:
-                    raise UploadError("DESTINATION_CONFLICT")
-                actual = self._remote_fingerprint(directory + "/" + filename, aliases[0])
+            actual = self.inspect(remote_path)
+            if actual is not None:
                 if actual == expected:
                     return "skipped"
                 raise UploadError("DESTINATION_CONFLICT")
@@ -230,18 +245,17 @@ class RcloneArtifactStore:
             transfer_error = None
             try:
                 self._run(["copyto", str(local_file),
-                           self.remote + ":" + directory + "/" + filename])
+                           self.remote + ":" + directory + "/" + filename],
+                          limit=MAX_TRANSFER_SECONDS)
             except UploadError as error:
                 transfer_error = error
 
             # Re-read after every transfer result, including an apparent success.
             # If the response was lost after the write, actual content decides.
             try:
-                after = self._list(directory)
-                matches = [r for r in after if r["Path"].casefold() == filename.casefold()]
-                if len(matches) != 1 or matches[0]["Path"] != filename:
+                actual = self.inspect(remote_path)
+                if actual is None:
                     raise UploadError("REMOTE_UNKNOWN")
-                actual = self._remote_fingerprint(directory + "/" + filename, matches[0])
             except UploadError:
                 raise UploadError("REMOTE_UNKNOWN") from None
             if actual != expected:

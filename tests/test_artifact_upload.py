@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import fcntl
@@ -107,6 +108,20 @@ class ArtifactUploadTests(unittest.TestCase):
         self.assertEqual(b"other archive",
                          self.backend.files["Downloads/spec200/archive.zip"])
 
+    def test_inspect_reads_verified_remote_without_local_file_or_writes(self):
+        target = "koofr:Downloads/spec200/archive.zip"
+        self.store.upload(self.source, target)
+        self.source.unlink()
+        self.backend.calls.clear()
+        self.assertEqual({"size": len(b"first archive"),
+                          "md5": hashlib.md5(b"first archive").hexdigest()},
+                         self.store.inspect(target))
+        self.assertEqual(["lsjson"], [c[0] for c in self.backend.calls])
+        self.assertIsNone(self.store.inspect("koofr:Downloads/spec200/missing.zip"))
+        self.backend.fail_listing = True
+        with self.assertRaisesRegex(UploadError, "REMOTE_UNKNOWN"):
+            self.store.inspect(target)
+
     def test_remote_without_hash_is_read_and_hashed(self):
         target = "koofr:Downloads/spec200/archive.zip"
         self.backend.hashes = False
@@ -118,6 +133,25 @@ class ArtifactUploadTests(unittest.TestCase):
         target = "koofr:Downloads/spec200/archive.zip"
         self.backend.fail_after_write = True
         self.assertEqual("verified", self.store.upload(self.source, target))
+
+    def test_transfer_uses_remaining_session_budget_not_listing_timeout(self):
+        observed = []
+        def run(argv, **kwargs):
+            args = argv[argv.index("--log-level") + 2:]
+            observed.append((args[0], kwargs["timeout"]))
+            return self.backend.run(argv, **kwargs)
+
+        self.store.run = run
+        self.store.deadline = time.monotonic() + 180
+        self.assertEqual("verified", self.store.upload(
+            self.source, "koofr:Downloads/spec200/archive.zip"))
+        self.assertTrue(all(t <= 60 for verb, t in observed if verb != "copyto"))
+        self.assertTrue(any(verb == "copyto" and 60 < t <= 180 for verb, t in observed))
+        self.backend.calls.clear()
+        self.store.deadline = time.monotonic() - 1
+        with self.assertRaisesRegex(UploadError, "REMOTE_UNKNOWN"):
+            self.store.inspect("koofr:Downloads/spec200/archive.zip")
+        self.assertEqual([], self.backend.calls)
 
     def test_failed_remote_listing_never_uploads(self):
         self.backend.fail_listing = True

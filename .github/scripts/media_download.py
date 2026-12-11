@@ -144,7 +144,7 @@ def _probe(file, ffprobe, runner, timeout):
 
 
 def _decode(file, ffmpeg, runner, timeout):
-    _run([ffmpeg, "-v", "error", "-nostdin", "-i", str(file),
+    _run([ffmpeg, "-v", "error", "-xerror", "-nostdin", "-i", str(file),
           "-f", "null", "-"], timeout, runner)
 
 
@@ -163,7 +163,52 @@ def _digest(file):
     return {"size": size, "sha256": sha256.hexdigest()}
 
 
-def _existing_receipt(output_dir, source_key):
+def extract_audio(source, output, *, runner=subprocess.run, timeout=MAX_RUNTIME_SECONDS):
+    """Extract extreme Opus audio from an existing local media file, without downloading it."""
+    source, output = Path(source), Path(output)
+    if not source.is_file() or source.is_symlink():
+        raise MediaError("MEDIA_UNVERIFIED")
+    if output.suffix.lower() != ".opus" or output.exists() or output.is_symlink():
+        raise MediaError("OUTPUT_CONFLICT")
+    if not 1 <= timeout <= MAX_RUNTIME_SECONDS:
+        raise MediaError("TIME_BUDGET_INVALID")
+    ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
+    if not ffmpeg or not ffprobe:
+        raise MediaError("MEDIA_RUNTIME_UNAVAILABLE")
+    started = time.monotonic()
+
+    def remaining():
+        budget = timeout - int(time.monotonic() - started)
+        if budget <= 0:
+            raise MediaError("MEDIA_PROCESS_UNKNOWN")
+        return budget
+
+    try:
+        output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".audio-", dir=output.parent) as work:
+            encoded = Path(work) / "audio.opus"
+            _run([ffmpeg, "-v", "error", "-xerror", "-nostdin", "-i", str(source),
+                  "-map", "0:a:0", "-vn", "-ac", "1", "-c:a", "libopus",
+                  "-b:a", "16k", "-vbr", "off", "-application", "audio",
+                  "-n", str(encoded)], remaining(), runner)
+            streams = _probe(encoded, ffprobe, runner, remaining())
+            if not any(s.get("codec_type") == "audio" and s.get("codec_name") == "opus"
+                       and s.get("channels") == 1 for s in streams):
+                raise MediaError("MEDIA_UNVERIFIED")
+            _decode(encoded, ffmpeg, runner, remaining())
+            attrs = _digest(encoded)
+            try:
+                os.link(encoded, output)
+            except FileExistsError:
+                raise MediaError("OUTPUT_CONFLICT") from None
+            return {"path": output.name, **attrs}
+    except MediaError:
+        raise
+    except OSError:
+        raise MediaError("MEDIA_PROCESS_UNKNOWN") from None
+
+
+def _existing_receipt(output_dir, source_key, kind, subtitles):
     receipt = output_dir / "media-receipt.json"
     if not receipt.exists():
         return None
@@ -171,7 +216,8 @@ def _existing_receipt(output_dir, source_key):
         if receipt.is_symlink() or not receipt.is_file() or receipt.stat().st_size > 65536:
             raise ValueError()
         data = json.loads(receipt.read_text(encoding="utf-8"))
-        if data.get("source_sha256") != source_key or not data.get("artifacts"):
+        if (data.get("source_sha256") != source_key or data.get("kind") != kind
+                or data.get("subtitles") is not subtitles or not data.get("artifacts")):
             raise MediaError("OUTPUT_CONFLICT")
         verified = []
         names = {"media-receipt.json"}
@@ -222,7 +268,7 @@ def download_media(source_url, kind, output_dir, subtitles=False,
         source_key = source_identity_sha256
     else:
         source_key = hashlib.sha256(source_url.encode("utf-8")).hexdigest()
-    reused = _existing_receipt(output_dir, source_key)
+    reused = _existing_receipt(output_dir, source_key, kind, subtitles)
     if reused:
         return {"status": "reused", "artifacts": reused}
     if any(output_dir.iterdir()):
@@ -269,25 +315,17 @@ def download_media(source_url, kind, output_dir, subtitles=False,
         if kind == "audio":
             encoded = output_dir / (media.stem + ".normalized.opus")
             remaining = max(1, timeout - int(time.monotonic() - started))
-            _run([ffmpeg, "-v", "error", "-nostdin", "-i", str(media),
-                  "-map", "0:a:0", "-vn", "-ac", "1", "-c:a", "libopus",
-                  "-b:a", "16k", "-vbr", "off", "-application", "audio",
-                  "-y", str(encoded)], remaining, runner)
+            extract_audio(media, encoded, runner=runner, timeout=remaining)
             media.unlink()
             media = encoded
-            streams = _probe(media, ffprobe, runner,
-                             max(1, timeout - int(time.monotonic() - started)))
-            if not any(s.get("codec_type") == "audio" and s.get("codec_name") == "opus"
-                       and s.get("channels") == 1 for s in streams):
-                raise MediaError("MEDIA_UNVERIFIED")
         else:
             streams = _probe(media, ffprobe, runner,
                              max(1, timeout - int(time.monotonic() - started)))
             kinds = {s.get("codec_type") for s in streams}
             if not {"video", "audio"} <= kinds:
                 raise MediaError("MEDIA_UNVERIFIED")
-        _decode(media, ffmpeg, runner,
-                max(1, timeout - int(time.monotonic() - started)))
+            _decode(media, ffmpeg, runner,
+                    max(1, timeout - int(time.monotonic() - started)))
         outputs = []
         for path in sorted(output_dir.iterdir()):
             if path.name in (Path(url_file).name, "media-receipt.json"):
@@ -298,7 +336,8 @@ def download_media(source_url, kind, output_dir, subtitles=False,
             outputs.append({"path": path.name, **attrs})
         if not outputs or not any(item["path"] == media.name for item in outputs):
             raise MediaError("MEDIA_UNVERIFIED")
-        receipt = {"source_sha256": source_key, "artifacts": outputs}
+        receipt = {"source_sha256": source_key, "kind": kind,
+                   "subtitles": subtitles, "artifacts": outputs}
         target = output_dir / "media-receipt.json"
         with target.open("x", encoding="utf-8") as out:
             os.chmod(target, 0o600)

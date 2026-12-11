@@ -104,6 +104,35 @@ class MediaDownloadTests(unittest.TestCase):
         self.assertTrue(any(call[0].endswith("ffmpeg") and "-f" in call and "null" in call
                             for call in runner.calls))
 
+    def test_extract_audio_from_existing_video_without_downloader(self):
+        source = self.root / "video.mp4"
+        source.write_bytes(b"verified video")
+        target = self.root / "audio.opus"
+        runner = FakeRunner("audio")
+        with patch.object(media.shutil, "which", side_effect=lambda name: "/usr/bin/" + name):
+            result = media.extract_audio(source, target, runner=runner)
+            self.assertEqual("audio.opus", result["path"])
+            self.assertEqual(b"opus fixture", target.read_bytes())
+            self.assertEqual(b"verified video", source.read_bytes())
+            self.assertFalse(any("yt-dlp" in call[0] for call in runner.calls))
+            with self.assertRaisesRegex(media.MediaError, "OUTPUT_CONFLICT"):
+                media.extract_audio(source, target, runner=runner)
+        self.assertEqual(1, sum("-map" in call for call in runner.calls))
+
+    def test_receipt_reuse_requires_same_media_kind_and_subtitle_selection(self):
+        runner = FakeRunner("video")
+        output = self.root / "video"
+        url = "https://media.example.org/watch?id=sample"
+        with patch.object(media, "validate_source_url", side_effect=lambda value: value), \
+                patch.object(media.shutil, "which", side_effect=lambda name: "/usr/bin/" + name):
+            media.download_media(url, "video", output, ytdlp=str(self.ytdlp), runner=runner)
+            for kind, subtitles in (("audio", False), ("video", True)):
+                with self.subTest(kind=kind, subtitles=subtitles):
+                    with self.assertRaisesRegex(media.MediaError, "OUTPUT_CONFLICT"):
+                        media.download_media(url, kind, output, subtitles=subtitles,
+                                             ytdlp=str(self.ytdlp), runner=runner)
+        self.assertEqual(1, sum(call[0].endswith("fake-yt-dlp") for call in runner.calls))
+
     def test_incomplete_or_different_receipt_is_not_reused(self):
         runner = FakeRunner("video")
         output = self.root / "video"
