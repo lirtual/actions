@@ -152,7 +152,7 @@ def mkdir_new(api, directory):
         raise TransferError("source_preflight", "task_directory_not_empty", "unknown")
 
 
-def wait_aria2_transfer(api, stage, mount, deadline, receipt):
+def wait_aria2_transfer(api, stage, mount, deadline, receipt, magnet=False):
     """Associate every native transfer child with its unique local UUID tree."""
     actual = stage[len(mount):] if mount != "/" else stage
     suffix = f") to [{mount}]({actual})"
@@ -187,14 +187,36 @@ def wait_aria2_transfer(api, stage, mount, deadline, receipt):
             name = f"{prefix}{uid}/{rel}) to [{mount}]({dst})"
             expected[name] = rel
         owned = [r for r in records if r["name"].startswith(prefix + uid + "/")]
-        if any(r["name"] not in expected for r in owned):
+        # Native Download may become succeeded when the BT payload enters
+        # seeding, just before aria2 removes its root .aria2 control file.
+        # OpenList has already enqueued that sidecar by then. A torrent has
+        # one payload root (nested files are under it), so only its exact
+        # root sibling can be a transient control file. Wait for actual
+        # disappearance; never ignore a missing payload or nested .aria2.
+        controls = {}
+        if magnet:
+            for rel in tree:
+                if "/" in rel:
+                    continue
+                name = rel + ".aria2"
+                task_name = f"{prefix}{uid}/{name}) to [{mount}]({actual})"
+                if any(r["name"] == task_name for r in owned):
+                    controls[task_name] = name
+            if any(name in tree for name in controls.values()):
+                time.sleep(POLL_INTERVAL)
+                continue
+        payload = [r for r in owned if r["name"] not in controls]
+        control_tasks = [r for r in owned if r["name"] in controls]
+        if any(r["name"] not in expected for r in payload):
             raise TransferError("transfer_wait", "transfer_tree_mismatch", "unknown")
-        if any(r["state"] in (4, 7) for r in owned):
+        if any(r["state"] in (4, 7) for r in payload):
             raise TransferError("transfer_wait", "native_transfer_failed")
-        if (len(owned) == len(expected) and {r["name"] for r in owned} == set(expected)
-                and all(r["state"] == 2 for r in owned)):
-            receipt.update(local_source_id=uid, native_transfer_count=len(owned))
-            return local, tree
+        if (len(payload) == len(expected) and {r["name"] for r in payload} == set(expected)
+                and all(r["state"] == 2 for r in payload)
+                and all(r["state"] in (2, 4, 7) for r in control_tasks)):
+            receipt.update(local_source_id=uid, native_transfer_count=len(owned),
+                           transient_control_count=len(control_tasks))
+            return local, tree, set(controls.values())
         time.sleep(POLL_INTERVAL)
     raise TransferError("transfer_wait", "operation_deadline", "unknown")
 
@@ -376,26 +398,28 @@ def run_download(api, values, receipt):
                 receipt.update(download_task_id=matches[0]["id"],
                                submitted_urls=len(items) + 1)
             raise TransferError("download_submit", "submission_unconfirmed", "unknown") from None
-        items.append((stage, task_id))
+        items.append((stage, task_id, urlsplit(url).scheme == "magnet"))
         receipt.update(download_task_id=task_id, submitted_urls=len(items),
                        stage="download_wait", status="running")
 
     verified = []
-    for index, (stage, task_id) in enumerate(items, 1):
+    for index, (stage, task_id, magnet) in enumerate(items, 1):
         receipt.update(url_index=index, download_task_id=task_id, stage="download_wait",
-                       status="running", local_source_id=None, native_transfer_count=0, copy_task_id=None, copy_reconciled=False)
+                       status="running", local_source_id=None, native_transfer_count=0, transient_control_count=0, copy_task_id=None, copy_reconciled=False)
         wait_task(api, "offline_download", task_id, deadline)
         local = None
         local_hashes = {}
         if tool == "aria2":
             receipt.update(stage="transfer_wait")
-            local, tree = wait_aria2_transfer(api, stage, mount, deadline, receipt)
+            local, tree, controls = wait_aria2_transfer(api, stage, mount, deadline, receipt, magnet)
             # The native recursive transfer does not materialize empty
             # directories. Restore only directories present in the source tree.
             for rel, is_dir in sorted(tree.items()):
                 if is_dir:
                     ensure_directory(api, stage + "/" + rel)
-            if remote_tree(api, stage) != tree:
+            stage_tree = remote_tree(api, stage)
+            if (any(stage_tree.get(name) is True for name in controls)
+                    or {name: kind for name, kind in stage_tree.items() if name not in controls} != tree):
                 raise TransferError("transfer_verify", "transfer_tree_mismatch")
             for rel, is_dir in tree.items():
                 if not is_dir:
@@ -403,7 +427,7 @@ def run_download(api, values, receipt):
                     verify_evidence(api.get_file(stage + "/" + rel), evidence, deadline)
                     local_hashes[rel] = evidence
         else:
-            tree = remote_tree(api, stage)
+            tree = stage_tree = remote_tree(api, stage)
         if not tree:
             raise TransferError("source_inspection", "empty_download_output")
         if source == destination and PurePosixPath(batch).name in tree:
@@ -439,13 +463,13 @@ def run_download(api, values, receipt):
                 meta, evidence = copy_file(api, stage + "/" + rel, target,
                                            local_hashes.get(rel), deadline, receipt)
                 files.append((target, meta, evidence))
-        verified.append((stage, tree, files, task_id, receipt.value.get("local_source_id"), receipt.value.get("native_transfer_count")))
+        verified.append((stage, stage_tree, files, task_id, receipt.value.get("local_source_id"), receipt.value.get("native_transfer_count"), receipt.value.get("transient_control_count")))
         receipt.update(stage="item_verified", completed_urls=index)
 
     # No remote source cleanup until every item and native child is verified.
-    for index, (stage, tree, files, task_id, local_id, count) in enumerate(verified, 1):
+    for index, (stage, tree, files, task_id, local_id, count, controls_count) in enumerate(verified, 1):
         receipt.update(stage="source_cleanup", status="unknown", url_index=index, download_task_id=task_id,
-                       local_source_id=local_id, native_transfer_count=count, copy_task_id=None, copy_reconciled=False)
+                       local_source_id=local_id, native_transfer_count=count, transient_control_count=controls_count, copy_task_id=None, copy_reconciled=False)
         if remote_tree(api, stage) != tree:
             raise TransferError("source_cleanup", "source_tree_changed", "unknown")
         for target, meta, evidence in files:

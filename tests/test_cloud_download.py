@@ -146,6 +146,40 @@ class CloudDownloadTests(unittest.TestCase):
         self.assertTrue(any(p.startswith(BATCH) for p in api.tree))
         self.assertFalse(any(route == "/api/fs/remove" for route, _, _ in api.calls))
 
+    def test_batch_conflicting_names_preserve_both_staging_outputs(self):
+        api = Native(outputs=[{"same": b"one"}, {"same": b"two"}])
+        receipt = Receipt()
+        with self.assertRaises(cloud.TransferError) as failure:
+            self.run_native(api, receipt)
+        self.assertEqual(failure.exception.reason, "content_hash_mismatch")
+        self.assertEqual(api.tree[DEST + "/same"], b"one")
+        self.assertEqual(api.tree[BATCH + "/1/same"], b"one")
+        self.assertEqual(api.tree[BATCH + "/2/same"], b"two")
+        self.assertEqual(receipt.value["cleaned_urls"], 0)
+        self.assertEqual(sum(route == "/api/fs/copy" for route, _, _ in api.calls), 1)
+
+    def test_download_cancel_timeout_and_readback_error_never_cleanup(self):
+        for reason, status in (("native_task_canceled", "failed"),
+                               ("operation_deadline", "unknown")):
+            with self.subTest(reason=reason):
+                api = Native()
+                receipt = Receipt()
+                with patch.object(cloud, "wait_task", side_effect=cloud.TransferError("task_poll", reason, status)):
+                    with self.assertRaises(cloud.TransferError) as failure:
+                        self.run_native(api, receipt)
+                self.assertEqual(failure.exception.status, status)
+                self.assertEqual(len(api.downloads), 2)
+                self.assertFalse(any(route in ("/api/fs/copy", "/api/fs/remove") for route, _, _ in api.calls))
+                self.assertTrue(any(p.startswith(BATCH) for p in api.tree))
+        api = Native()
+        receipt = Receipt()
+        with patch.object(cloud, "integrity", side_effect=cloud.TransferError("integrity_check", "download_incomplete", "unknown")):
+            with self.assertRaises(cloud.TransferError):
+                self.run_native(api, receipt)
+        self.assertEqual(receipt.value["verified_files"], 0)
+        self.assertEqual(receipt.value["cleaned_urls"], 0)
+        self.assertFalse(any(route == "/api/fs/remove" for route, _, _ in api.calls))
+
     def test_identical_existing_file_reused(self):
         api = Native(target={DEST + "/two": b"two"})
         receipt = Receipt()
@@ -213,11 +247,34 @@ class CloudDownloadTests(unittest.TestCase):
             with patch.dict(os.environ, {"RUNNER_TEMP": temp}), patch.object(
                 cloud, "tasks", side_effect=[[parent], [parent, child]]
             ) as query, patch.object(cloud.time, "sleep"):
-                found, tree = cloud.wait_aria2_transfer(None, stage, "/destination",
+                found, tree, controls = cloud.wait_aria2_transfer(None, stage, "/destination",
                                                         time.monotonic() + 30, receipt)
             self.assertEqual(query.call_count, 2)
             self.assertEqual(found, root)
             self.assertEqual(tree, {"folder": True, "folder/file": False})
+            self.assertEqual(controls, set())
+
+    def test_magnet_native_transient_root_control_not_payload(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "openlist-data/temp/aria2" / ATTEMPT
+            (root / "bundle").mkdir(parents=True)
+            (root / "bundle/file.aria2").write_bytes(b"legitimate nested payload")
+            prefix = f"transfer []({cloud.CONTAINER_TEMP}/{ATTEMPT}/"
+            suffix = " to [/destination](/download/stage"
+            records = [
+                {"id": "root", "name": prefix + "bundle)" + suffix + ")", "state": 2},
+                {"id": "file", "name": prefix + "bundle/file.aria2)" + suffix + "/bundle)", "state": 2},
+                {"id": "control", "name": prefix + "bundle.aria2)" + suffix + ")", "state": 2},
+            ]
+            with patch.dict(os.environ, {"RUNNER_TEMP": temp}), patch.object(cloud, "tasks", return_value=records):
+                _, tree, controls = cloud.wait_aria2_transfer(None, "/destination/download/stage",
+                    "/destination", time.monotonic() + 10, Receipt(), magnet=True)
+                self.assertEqual(tree, {"bundle": True, "bundle/file.aria2": False})
+                self.assertEqual(controls, {"bundle.aria2"})
+                records.append({"id": "unexpected", "name": prefix + "missing.txt)" + suffix + ")", "state": 2})
+                with self.assertRaises(cloud.TransferError):
+                    cloud.wait_aria2_transfer(None, "/destination/download/stage",
+                        "/destination", time.monotonic() + 10, Receipt(), magnet=True)
 
     def test_transfer_child_failure_prevents_success(self):
         with tempfile.TemporaryDirectory() as temp:

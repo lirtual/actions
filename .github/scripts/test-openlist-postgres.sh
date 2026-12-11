@@ -232,6 +232,13 @@ assert api.find_name("/ci-target","fixture.txt") is not None
 transfer.verify_target_after_source_removal(api.get_file("/ci-target/fixture.txt"),target,evidence,deadline)
 print("Native numeric Copy state, empty listing, content verification and source removal: verified")
 PYNATIVE
+# A persisted historical record must remain unchanged, not be restored or
+# rewritten by the new Task managers.
+for kind in download transfer copy; do
+  db "DELETE FROM public.x_task_items WHERE key='$kind'"
+  db "INSERT INTO public.x_task_items (key,persist_data) VALUES ('$kind','[{\"id\":\"historical-fixture-$kind\"}]')"
+done
+historical_tasks="$(db "SELECT key||':'||persist_data FROM public.x_task_items WHERE key IN ('download','transfer','copy') ORDER BY key")"
 # Restart with the integrated aria2 daemon, preserving the same disposable DB.
 command docker rm -f session-openlist >/dev/null
 rm -f "$RUNNER_TEMP/openlist-data/config.json" "$RUNNER_TEMP/openlist-data/task-token"
@@ -254,6 +261,9 @@ cmp "$tmp/http-fixture/one.txt" "$RUNNER_TEMP/openlist-data/ci-target/one.txt"
 cmp "$tmp/http-fixture/two.txt" "$RUNNER_TEMP/openlist-data/ci-target/two.txt"
 test ! -e "$RUNNER_TEMP/openlist-data/ci-target/_cloud-download-$ATTEMPT_ID"
 echo 'Cloud Download real native batch HTTP and independent readback: verified'
+CI_HTTP_GATEWAY="$gateway" python3 tests/smoke_cloud_download_magnet.py
+test "$(db "SELECT key||':'||persist_data FROM public.x_task_items WHERE key IN ('download','transfer','copy') ORDER BY key")" = "$historical_tasks"
+echo 'Historical task records retained without replay: verified'
 bash .github/scripts/stop-openlist.sh
 test ! -e "$RUNNER_TEMP/openlist-data"
 if command docker ps -a --format '{{.Names}}' | grep -Fxq session-openlist; then
