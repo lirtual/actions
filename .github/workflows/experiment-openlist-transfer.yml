@@ -7,13 +7,17 @@ permissions:
 
 jobs:
   probe:
-    if: github.repository == 'autoactions/actions' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
       group: openlist-persistent-database
       cancel-in-progress: false
     steps:
+      - name: Require the intended execution repository and first manual attempt
+        run: |
+          test "$GITHUB_REPOSITORY" = autoactions/actions
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_RUN_ATTEMPT" = 1
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -34,7 +38,6 @@ jobs:
           import json
           import os
           import time
-          import urllib.error
           import urllib.parse
           import urllib.request
 
@@ -98,6 +101,8 @@ jobs:
               tasks = (result or {}).get("tasks") or []
               ids = [t["id"] for t in tasks]
               report(result="accepted", task_ids=ids)
+              if len(ids) != 1:
+                  raise RuntimeError("expected one identifiable download task")
               stage = "wait_for_transfer"
               deadline = start + 420
               while time.monotonic() < deadline:
@@ -106,6 +111,11 @@ jobs:
                       if task.get("id") in ids and task.get("error"):
                           report(result="failed", task_id=task["id"], state=task.get("state"))
                           raise RuntimeError("offline task failed")
+                  transfers = api("/api/task/offline_download_transfer/done") or []
+                  for task in transfers:
+                      if target.rsplit("/", 1)[1] in task.get("name", "") and task.get("error"):
+                          report(result="transfer_failed", task_id=task.get("id"), state=task.get("state"))
+                          raise RuntimeError("transfer task failed")
                   files = listing(target)
                   candidate = next((f for f in files if f.get("name") == "rfc1149.txt"
                                     and f.get("size") == len(expected)), None)
