@@ -41,9 +41,12 @@ authentication, and media retrieval. Query strings are omitted from archive
 source metadata.
 `artifact_upload.py` uses the existing Session
 rclone configuration; identical remote content is skipped, different content
-is a conflict, and every new upload is read back and checked. It serializes
-uploads from this local CLI, but Koofr/rclone does not provide an atomic
-create-only operation across independent clients.
+is a conflict, and every new upload is read back and checked. For Koofr, the
+shared helper uses the native create-only endpoint (no overwrite or autorename)
+to prevent competing creators from replacing the winner. Existing rclone
+configuration, directory creation, listing and readback are reused. The
+on-demand uploader needs cryptography for rclone password de-obscuring (already
+a private archive dependency). Unsupported remote backends are rejected.
 
 Feishu raster asset verification uses Pillow (already a private archive dependency); install it only when exporting documents.
 
@@ -56,9 +59,10 @@ select full-page or viewport. Feishu accepts anonymous native documents/Wikis.
 The source container uses the existing Download network isolation, no personal
 Profile or cloud credentials; the separate uploader verifies its output with
 the existing rclone store. No GitHub Artifact contains source content.
-Use separate destination directories and avoid concurrent writers to the same
-target; no cross-client atomic create-only guarantee. The existing `download`
-Task contract and runner are unchanged. These candidates require actual
+Keep destination directories separate from legacy or external clients that may
+overwrite files; native create-only protection applies to these three Tasks and
+the shared Session helper, not to arbitrary external writers. The existing
+`download` Task contract and runner are unchanged. These candidates require actual
 execution-repository acceptance before production exposure.
 
 ### Cloudflare Action Provider

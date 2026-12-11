@@ -46,6 +46,7 @@ fi
 docker build --quiet -t "$upload_image" - <<'DOCKER'
 FROM python:3.12-alpine@sha256:b658b05ce9c4eb97ec6fc19424818a1f31993659c2b505a532f470e83807815d
 RUN apk add --no-cache "rclone=1.75.2-r0"
+RUN pip install --no-cache-dir cryptography==46.0.3
 DOCKER
 docker run --rm --network none --entrypoint sh "$upload_image" -c 'echo "aa4d25a07f6e18bc04556062e34cc2a8c7e361381a857bd0f5a3f766152a214f  /usr/bin/rclone" | sha256sum -c -s'
 bash "$repo/.github/scripts/download-network.sh" setup

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Upload one local artifact without intentionally replacing a Koofr object.
 
-The remote is checked before writing and verified afterward. The local lock
-serializes this CLI on one Session; rclone and Koofr do not provide an atomic
-cross-client create-only operation, so callers must avoid concurrent writers
-to the same target.
+The remote is checked before writing and verified afterward. Native Koofr
+create-only upload rejects existing names across clients; rclone is used for
+listing, directory creation and readback. The local lock avoids duplicate
+work in one Session. Other backends without create-only support fail closed.
 """
 import hashlib
 import json
@@ -84,7 +84,7 @@ def approved_target(remote_path):
 
 class RcloneArtifactStore:
     def __init__(self, executable, config, remote, run=subprocess.run,
-                 popen=subprocess.Popen, deadline=None):
+                 popen=subprocess.Popen, deadline=None, create=None):
         if (not isinstance(executable, str) or not os.path.isabs(executable) or
                 not os.path.isfile(executable) or
                 not isinstance(remote, str) or REMOTE.fullmatch(remote) is None):
@@ -101,6 +101,7 @@ class RcloneArtifactStore:
         self.remote = remote
         self.run = run
         self.popen = popen
+        self.create = create or self._create
         self.deadline = (time.monotonic() + MAX_TRANSFER_SECONDS
                          if deadline is None else min(deadline, time.monotonic() + MAX_TRANSFER_SECONDS))
 
@@ -196,6 +197,35 @@ class RcloneArtifactStore:
             raise UploadError("DESTINATION_CONFLICT")
         return self._remote_fingerprint(directory + "/" + filename, aliases[0])
 
+    def _create(self, local_file, directory, filename):
+        try:
+            result = subprocess.run([sys.executable, str(Path(__file__).with_name("artifact_create.py")),
+                                     self.config, self.remote, str(local_file), directory, filename],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, timeout=self._remaining(), check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            raise UploadError("REMOTE_UNKNOWN") from None
+        if result.returncode:
+            raise UploadError("REMOTE_UNKNOWN")
+
+    def download_verified(self, remote_path, output, expected):
+        """Read back a known remote member, verifying local bytes before reuse."""
+        if self.inspect(remote_path) != expected:
+            raise UploadError("REMOTE_UNVERIFIED")
+        output = Path(output)
+        if output.exists() or output.is_symlink():
+            raise UploadError("LOCAL_UNVERIFIED")
+        with tempfile.TemporaryDirectory(prefix=".readback-", dir=output.parent) as work:
+            temporary = Path(work) / "member"
+            self._run(["copyto", remote_path, str(temporary)], limit=MAX_TRANSFER_SECONDS)
+            if fingerprint(temporary) != expected or self.inspect(remote_path) != expected:
+                raise UploadError("REMOTE_UNVERIFIED")
+            try:
+                os.link(temporary, output)
+            except OSError:
+                raise UploadError("LOCAL_UNVERIFIED") from None
+        return output
+
     def upload(self, local_file, remote_path):
         """Create the target when absent, skip exact matches, reject conflicts.
 
@@ -211,7 +241,7 @@ class RcloneArtifactStore:
         try:
             lock_root.mkdir(mode=0o700, exist_ok=True)
             lock_root.chmod(0o700)
-            lock_name = hashlib.sha256(remote_path.encode("utf-8")).hexdigest() + ".lock"
+            lock_name = hashlib.sha256(remote_path.casefold().encode("utf-8")).hexdigest() + ".lock"
             lock_path = lock_root / lock_name
             lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
             lock_info = os.fstat(lock_fd)
@@ -244,9 +274,7 @@ class RcloneArtifactStore:
 
             transfer_error = None
             try:
-                self._run(["copyto", str(local_file),
-                           self.remote + ":" + directory + "/" + filename],
-                          limit=MAX_TRANSFER_SECONDS)
+                self.create(local_file, directory, filename)
             except UploadError as error:
                 transfer_error = error
 

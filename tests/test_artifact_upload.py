@@ -38,6 +38,7 @@ class FakeRclone:
         self.fail_before_write = False
         self.fail_listing = False
         self.hashes = True
+        self.concurrent_content = None
 
     def run(self, argv, **kwargs):
         args = argv[argv.index("--log-level") + 2:]
@@ -59,16 +60,21 @@ class FakeRclone:
                     rows.append(row)
             return subprocess.CompletedProcess(argv, 0, json.dumps(rows).encode())
         if args[0] == "copyto":
-            if self.fail_before_write:
-                return subprocess.CompletedProcess(argv, 1)
-            source, destination = args[1:]
-            target = destination.split(":", 1)[1]
-            # Simulate rclone's normal replace behavior. The caller must have
-            # excluded concurrent writers before it reaches this boundary.
-            self.files[target] = Path(source).read_bytes()
-            status = 1 if self.fail_after_write else 0
-            return subprocess.CompletedProcess(argv, status)
+            remote, target = args[1:]
+            Path(target).write_bytes(self.files[remote.split(":", 1)[1]])
+            return subprocess.CompletedProcess(argv, 0)
         raise AssertionError(args)
+
+    def create(self, source, directory, filename):
+        self.calls.append(["create", str(source), directory+"/"+filename])
+        target = directory+"/"+filename
+        if self.concurrent_content is not None:
+            self.files[target] = self.concurrent_content
+        if self.fail_before_write or any(k.casefold() == target.casefold() for k in self.files):
+            raise UploadError("REMOTE_UNKNOWN")
+        self.files[target] = Path(source).read_bytes()
+        if self.fail_after_write:
+            raise UploadError("REMOTE_UNKNOWN")
 
     def popen(self, argv, **kwargs):
         path = argv[-1].split(":", 1)[1]
@@ -87,7 +93,7 @@ class ArtifactUploadTests(unittest.TestCase):
         self.backend = FakeRclone()
         self.store = RcloneArtifactStore(
             sys.executable, str(self.config), "koofr",
-            run=self.backend.run, popen=self.backend.popen)
+            run=self.backend.run, popen=self.backend.popen, create=self.backend.create)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -142,11 +148,15 @@ class ArtifactUploadTests(unittest.TestCase):
             return self.backend.run(argv, **kwargs)
 
         self.store.run = run
+        def create(source, directory, filename):
+            observed.append(("create", self.store._remaining()))
+            return self.backend.create(source, directory, filename)
+        self.store.create = create
         self.store.deadline = time.monotonic() + 180
         self.assertEqual("verified", self.store.upload(
             self.source, "koofr:Downloads/spec200/archive.zip"))
-        self.assertTrue(all(t <= 60 for verb, t in observed if verb != "copyto"))
-        self.assertTrue(any(verb == "copyto" and 60 < t <= 180 for verb, t in observed))
+        self.assertTrue(all(t <= 60 for verb, t in observed if verb != "create"))
+        self.assertTrue(any(verb == "create" and 60 < t <= 180 for verb, t in observed))
         self.backend.calls.clear()
         self.store.deadline = time.monotonic() - 1
         with self.assertRaisesRegex(UploadError, "REMOTE_UNKNOWN"):
@@ -157,13 +167,13 @@ class ArtifactUploadTests(unittest.TestCase):
         self.backend.fail_listing = True
         with self.assertRaisesRegex(UploadError, "REMOTE_UNKNOWN"):
             self.store.upload(self.source, "koofr:Downloads/spec200/archive.zip")
-        self.assertFalse(any(call[0] == "copyto" for call in self.backend.calls))
+        self.assertFalse(any(call[0] == "create" for call in self.backend.calls))
 
     def test_unconfirmed_upload_is_not_retried(self):
         self.backend.fail_before_write = True
         with self.assertRaisesRegex(UploadError, "REMOTE_UNKNOWN"):
             self.store.upload(self.source, "koofr:Downloads/spec200/archive.zip")
-        self.assertEqual(1, sum(call[0] == "copyto" for call in self.backend.calls))
+        self.assertEqual(1, sum(call[0] == "create" for call in self.backend.calls))
         self.assertEqual({}, self.backend.files)
 
     def test_same_local_target_is_locked_before_remote_operations(self):
@@ -172,7 +182,7 @@ class ArtifactUploadTests(unittest.TestCase):
             lock_root = self.root / ("actions-upload-locks-" + str(os.getuid()))
             lock_root.mkdir(mode=0o700)
             import hashlib
-            lock_path = lock_root / (hashlib.sha256(target.encode()).hexdigest() + ".lock")
+            lock_path = lock_root / (hashlib.sha256(target.casefold().encode()).hexdigest() + ".lock")
             descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -181,6 +191,24 @@ class ArtifactUploadTests(unittest.TestCase):
             finally:
                 os.close(descriptor)
         self.assertEqual([], self.backend.calls)
+
+    def test_concurrent_creator_never_overwrites(self):
+        target = "koofr:Downloads/spec200/archive.zip"
+        self.backend.concurrent_content = b"concurrent winner"
+        with self.assertRaisesRegex(UploadError, "DESTINATION_CONFLICT"):
+            self.store.upload(self.source, target)
+        self.assertEqual(b"concurrent winner", self.backend.files[target.split(":",1)[1]])
+
+    def test_readback_uses_verified_receipt(self):
+        target = "koofr:Downloads/spec200/archive.zip"
+        self.store.upload(self.source, target)
+        expected = self.store.inspect(target)
+        output = self.root/"readback"
+        self.store.download_verified(target, output, expected)
+        self.assertEqual(self.source.read_bytes(), output.read_bytes())
+        with self.assertRaisesRegex(UploadError, "REMOTE_UNVERIFIED"):
+            self.store.download_verified(target, self.root/"bad", {**expected, "md5":"0"*32})
+        self.assertFalse((self.root/"bad").exists())
 
     def test_target_validation(self):
         self.assertEqual(("koofr", "Downloads/spec200", "archive.zip"),
