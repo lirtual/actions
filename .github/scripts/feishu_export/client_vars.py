@@ -246,7 +246,10 @@ async () => {
       hasMore = Boolean(pd.has_more);
       cursor = pd.cursor ?? '';
       nextCursors = pd.next_cursors;
-      if (!cursor && !firstCursorOf(nextCursors)) break;
+      if (hasMore && !cursor && !firstCursorOf(nextCursors)) {
+        gaps.push({ category: 'pagination', blockId: rootBlockId, reason: '服务端仍声明有更多正文块，但未返回可用游标。' });
+        break;
+      }
       await sleep(30);
     }
 
@@ -334,7 +337,7 @@ async () => {
       host: doc.host,
       blockCount: Object.keys(blockMap).length,
       gaps,
-      paginationComplete: gaps.length === 0,
+      paginationComplete: !hasMore && gaps.length === 0,
     };
   } catch (e) {
     return {

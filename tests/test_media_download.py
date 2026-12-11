@@ -48,6 +48,16 @@ class MediaDownloadTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    @unittest.skipUnless(media.shutil.which("ffmpeg") and media.shutil.which("ffprobe"), "requires FFmpeg")
+    def test_real_opus_is_byte_identical_for_same_source(self):
+        source = self.root/"source.wav"
+        subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","sine=frequency=440:duration=1",
+                        "-c:a","pcm_s16le",str(source)],check=True)
+        first = media.extract_audio(source,self.root/"first.opus")
+        second = media.extract_audio(source,self.root/"second.opus")
+        self.assertEqual(first["sha256"], second["sha256"])
+        self.assertEqual((self.root/"first.opus").read_bytes(),(self.root/"second.opus").read_bytes())
+
     def test_runtime_uses_native_version_flag_for_ffmpeg_and_ffprobe(self):
         calls = []
         def run(argv, **kwargs):

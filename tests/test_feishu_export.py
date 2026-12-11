@@ -52,7 +52,7 @@ def _data(include_image=False, include_diagram=False):
                 "cell": {"vertex": "1", "value": "Box", "style": "rounded=1;fillColor=#ffffff",
                          "mxGeometry": {"x": 0, "y": 0, "width": 80, "height": 40}},
             }, "mxCellList": ["cell"]}}}, "parent_id": "root"}
-    return {"ok": True, "objToken": "synthetic-object-token",
+    return {"ok": True, "paginationComplete": True, "gaps": [], "objToken": "synthetic-object-token",
             "host": "tenant.feishu.cn", "title": "Synthetic title",
             "data": {"block_map": blocks, "block_sequence": children}}
 
@@ -94,6 +94,18 @@ class FeishuExportTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_partial_pagination_never_packages_document(self):
+        for index, change in enumerate([
+                {"paginationComplete":False,"gaps":[{"category":"pagination"}]},
+                {"paginationComplete":False,"gaps":[]},
+                {"paginationComplete":True,"gaps":[{"category":"subtree-pagination"}]},
+                {"paginationComplete":None}]):
+            data = {**_data(), **change}
+            with self.subTest(change=change), self.assertRaisesRegex(exporter.FeishuExportError,"DOCUMENT_INCOMPLETE"):
+                exporter.export_document(FakePage(data),
+                    "https://tenant.feishu.cn/docx/abcdefgh1234", self.root/str(index))
+            self.assertFalse((self.root/str(index)/"archive.zip").exists())
 
     def test_real_export_preserves_escaped_image_and_strips_query(self):
         data = _data(include_image=True)

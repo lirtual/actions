@@ -190,6 +190,7 @@ def extract_audio(source, output, *, runner=subprocess.run, timeout=MAX_RUNTIME_
             _run([ffmpeg, "-v", "error", "-xerror", "-nostdin", "-i", str(source),
                   "-map", "0:a:0", "-vn", "-ac", "1", "-c:a", "libopus",
                   "-b:a", "16k", "-vbr", "off", "-application", "audio",
+                  "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:a", "+bitexact",
                   "-n", str(encoded)], remaining(), runner)
             streams = _probe(encoded, ffprobe, runner, remaining())
             if not any(s.get("codec_type") == "audio" and s.get("codec_name") == "opus"

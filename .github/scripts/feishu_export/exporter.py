@@ -202,6 +202,8 @@ def export_document(page, source_url, output_dir, *, zip_path=None, deadline=Non
     source_data = data.get("data") or {}
     if not data.get("ok") or not isinstance(source_data.get("block_map"), dict):
         raise FeishuExportError("DOCUMENT_UNAVAILABLE")
+    if data.get("paginationComplete") is not True or data.get("gaps") != []:
+        raise FeishuExportError("DOCUMENT_INCOMPLETE")
     title = data.get("title")
     obj_token = str(data.get("objToken") or "")
     try:
