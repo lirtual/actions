@@ -45,10 +45,19 @@ is a conflict, and every new upload is read back and checked. It serializes
 uploads from this local CLI, but Koofr/rclone does not provide an atomic
 create-only operation across independent clients.
 
-These helpers are not yet wired to public GitHub Task declarations. In
-particular, Task wrappers still require isolated source egress and end-to-end
-acceptance before they can be exposed or run. The existing `download` Task
-contract and runner are unchanged.
+The candidate public Tasks `media-download`, `feishu-export` and
+`web-screenshot` reuse these helpers after signed Claim. They accept public
+HTTPS sources without query strings or credentials and a relative destination
+directory under the existing Owner-approved `DOWNLOAD_REMOTE_PATH`. Media
+selects video or normalized Opus audio and optional subtitles; screenshots
+select full-page or viewport. Feishu accepts anonymous native documents/Wikis.
+The source container uses the existing Download network isolation, no personal
+Profile or cloud credentials; the separate uploader verifies its output with
+the existing rclone store. No GitHub Artifact contains source content.
+Use separate destination directories and avoid concurrent writers to the same
+target; no cross-client atomic create-only guarantee. The existing `download`
+Task contract and runner are unchanged. These candidates require actual
+execution-repository acceptance before production exposure.
 
 ### Cloudflare Action Provider
 
