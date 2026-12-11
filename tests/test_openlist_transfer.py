@@ -496,10 +496,27 @@ class OpenListTransferTests(unittest.TestCase):
                 self.assertNotIn("download_completed", saved)
                 # A new instance cannot safely reuse the prior local task ID.
                 # An existing attempt directory is not permission to resubmit.
+                # A fresh Runner has no prior local receipt file.
+                (Path(self.temp.name) / transfer.RESULT_FILE_NAME).unlink()
                 with mock.patch.object(api, "find_name", return_value={"is_dir": True}):
                     with self.assertRaisesRegex(transfer.TransferError, "task_directory_already_exists"):
                         transfer.run_transfer(api, self.values(delete=True), self.receipt())
                 self.assertEqual((api.download_calls, api.copy_calls, api.remove_calls), (1, 0, 0))
+                (Path(self.temp.name) / transfer.RESULT_FILE_NAME).unlink()
+
+    def test_succeeded_download_without_observed_file_stops_before_copy(self):
+        api = FakeAPI()
+        api.source_present = False
+        receipt = self.receipt()
+        clock = iter((0, 0, 0, transfer.OPERATION_BUDGET + 1))
+        with mock.patch.object(transfer.time, "monotonic", side_effect=lambda: next(clock, transfer.OPERATION_BUDGET + 1)):
+            with mock.patch.object(transfer.time, "sleep"):
+                with self.assertRaisesRegex(transfer.TransferError, "source_file_not_observed") as failure:
+                    transfer.run_transfer(api, self.values(delete=True), receipt)
+        self.assertEqual(failure.exception.status, "unknown")
+        self.assertTrue(receipt.value["download_completed"])
+        self.assertNotIn("source_file_observed", receipt.value)
+        self.assertEqual((api.download_calls, api.copy_calls, api.remove_calls), (1, 0, 0))
 
     def test_large_stream_reads_in_bounded_chunks(self):
         chunk = b"x" * (1024 * 1024)
