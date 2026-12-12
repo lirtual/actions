@@ -131,7 +131,7 @@ def _run(argv, timeout, runner):
 
 def _probe(file, ffprobe, runner, timeout):
     raw = _run([ffprobe, "-v", "error", "-show_entries",
-                "format=duration:stream=codec_type,codec_name,channels",
+                "format=duration:stream=codec_type,codec_name,channels,duration",
                 "-of", "json", str(file)], timeout, runner)
     try:
         data = json.loads(raw)
@@ -223,8 +223,14 @@ def extract_audio(source, output, *, runner=subprocess.run, timeout=MAX_RUNTIME_
             if not any(s.get("codec_type") == "audio" and s.get("codec_name") == "opus"
                        and s.get("channels") == 1 for s in streams):
                 raise MediaError("MEDIA_UNVERIFIED")
-            _, source_duration = _probe(source, ffprobe, runner, remaining())
-            _check_duration(duration, source_duration)
+            source_streams, _ = _probe(source, ffprobe, runner, remaining())
+            source_audio = next((s for s in source_streams if s.get("codec_type") == "audio"), {})
+            try:
+                source_duration = float(source_audio.get("duration"))
+            except (TypeError, ValueError, OverflowError):
+                source_duration = None
+            if source_duration is not None and math.isfinite(source_duration) and source_duration > 0:
+                _check_duration(duration, source_duration)
             _decode(encoded, ffmpeg, runner, remaining())
             attrs = _digest(encoded)
             try:

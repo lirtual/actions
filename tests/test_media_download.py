@@ -59,6 +59,18 @@ class MediaDownloadTests(unittest.TestCase):
         self.assertEqual(first["sha256"], second["sha256"])
         self.assertEqual((self.root/"first.opus").read_bytes(),(self.root/"second.opus").read_bytes())
 
+    @unittest.skipUnless(media.shutil.which("ffmpeg") and media.shutil.which("ffprobe"), "requires FFmpeg")
+    def test_real_audio_track_can_be_shorter_than_video_container(self):
+        source = self.root/"different-tracks.mp4"
+        subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=160x90:rate=10:duration=4",
+                        "-f","lavfi","-i","sine=frequency=440:duration=1","-c:v","mpeg4","-c:a","aac",
+                        str(source)], check=True)
+        output = self.root/"audio.opus"
+        media.extract_audio(source, output)
+        actual = float(subprocess.check_output(["ffprobe","-v","error","-show_entries","format=duration",
+                                               "-of","csv=p=0",str(output)]))
+        self.assertAlmostEqual(1.0, actual, delta=0.1)
+
     def test_runtime_uses_native_version_flag_for_ffmpeg_and_ffprobe(self):
         calls = []
         def run(argv, **kwargs):
