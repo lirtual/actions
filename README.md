@@ -253,17 +253,27 @@ the string array as JSON. aria2 retains verified delivery and attempt-owned
 staging cleanup. PikPak and 115 Open submit directly to a matching native
 storage, return after bounded confirmation of remote acceptance, and
 do not wait for completion, stage, copy, or remove provider files. A local
-task ID, running state or progress alone is not acceptance. An unconfirmed
-submission is not retried; mixed outcomes retain per-item checkpoints
-and bounded counts. A submitted result does not mean download completed.
+task ID, running state or progress alone is not acceptance. The fixed
+OpenList 4.2.6 API exposes phase-specific 115 Open statuses but only
+arbitrary PikPak messages, not the PikPak phase. Until reliable PikPak
+acceptance evidence is available, an ambiguous in-progress task is
+reported as unknown; a succeeded native task observed within the same
+budget is positive evidence. Submission and confirmation share a
+60-second budget; requests use the remaining time and undispatched links
+are counted separately from uncertain submissions. No unconfirmed
+submission is retried. A submitted result does not mean download completed.
 
 Cloud Transfer independently accepts an existing file or directory
 (`source`), existing destination directory (`path`), and `operation`
 (copy by default, or move). It retains the selected name, hierarchy and
 empty directories. Identical files are reused; different same-name files
-are not overwritten. Move first verifies all selected content and then
-rechecks the source and destination before removing selected items
-bottom-up. Ambiguous deletion, changed source or nonempty source directory
+are not overwritten. Before any removal, Move verifies all selected
+source and destination file contents and confirms the selected tree and
+destination directories. It revalidates each file immediately before
+removing it, using a fresh parent listing and comparable native digest
+or a new content hash when no such digest exists. Equal sizes and
+timestamps alone never authorize removal. Ambiguous deletion, changed
+source or nonempty source directory
 stops further removal. Move rejects overlapping paths, mount roots and
 unresolved storage aliases. The supported cross-provider identity evidence
 covers native PikPak/115 Open and Koofr's HTTPS WebDAV endpoint; it does

@@ -303,13 +303,32 @@ def check_storage_boundary(storages, source, target, operation):
     return src, dst
 
 
-def check_source(current, previous, evidence, deadline):
+def check_source(current, previous, evidence, deadline, *, require_content=False):
     if current.get("size") != previous.get("size"):
         raise TransferError("source_verify", "source_changed")
     before, after = file_identity(previous), file_identity(current)
     if before is not None and after != before:
         raise TransferError("source_verify", "source_changed")
-    unchanged_target(current, previous, evidence, deadline)
+    if require_content:
+        # Metadata is not a content identity. Only a comparable native
+        # digest or a new stream hash can authorize destructive removal.
+        verify_evidence(current, evidence, deadline)
+    else:
+        unchanged_target(current, previous, evidence, deadline)
+
+
+def fresh_file(api, path):
+    # FsGet can resolve from OpenList's directory cache. Refresh the
+    # parent listing first, and reject an observed missing/type change.
+    parent, name = path.rsplit("/", 1)
+    entry = api.find_name(parent or "/", name)
+    if entry is None or entry.get("is_dir") is not False:
+        raise TransferError("source_verify", "file_identity_changed")
+    meta = api.get_file(path)
+    for key in ("size", "modified", "created", "hash_info"):
+        if key in entry and entry[key] != meta.get(key):
+            raise TransferError("source_verify", "file_identity_changed")
+    return meta
 
 
 def run_transfer(api, values, receipt):
@@ -350,19 +369,30 @@ def run_transfer(api, values, receipt):
     files = deliver_tree(api, src_base, dst_base, tree, {}, deadline,
                          receipt, source_snapshot=snapshot)
     verified = {path[len(dst_base) + 1:]: (meta, evidence) for path, meta, evidence in files}
-    def verify_file(rel, require_distinct=False):
-        src = api.get_file(src_base + "/" + rel)
-        dst = api.get_file(dst_base + "/" + rel)
+    def verify_file(rel, require_distinct=False, *, require_content=False):
+        get_file = (lambda path: fresh_file(api, path)) if require_content else api.get_file
+        src = get_file(src_base + "/" + rel)
+        dst = get_file(dst_base + "/" + rel)
         previous, evidence = verified[rel]
-        check_source(src, snapshot[rel], evidence, deadline)
+        check_source(src, snapshot[rel], evidence, deadline, require_content=require_content)
         if require_distinct and src.get("raw_url") and src.get("raw_url") == dst.get("raw_url"):
             raise TransferError("source_verify", "source_target_alias")
-        verify_target_after_source_removal(dst, previous, evidence, deadline)
+        verify_target_after_source_removal(dst, previous, evidence, deadline,
+                                          require_content=require_content)
     if selected_tree() != tree:
         raise TransferError("source_verify", "source_tree_changed")
+    moving = operation == "move"
+    # All selected files must pass the move admission check before any
+    # deletion. Revalidate individual files again immediately before removal
+    # because an external writer can change them during directory cleanup.
     for rel in verified:
-        verify_file(rel, operation == "move")
-    if operation == "move":
+        verify_file(rel, moving, require_content=moving)
+    if moving:
+        if selected_tree() != tree:
+            raise TransferError("source_verify", "source_tree_changed")
+        for rel, kind in tree.items():
+            if kind:
+                api.list_page(dst_base + "/" + rel, 1)
         for rel, kind in sorted(tree.items(), key=lambda x: (-x[0].count("/"), x[0])):
             src, dst = src_base + "/" + rel, dst_base + "/" + rel
             if kind:
@@ -370,7 +400,7 @@ def run_transfer(api, values, receipt):
                     raise TransferError("source_cleanup", "source_directory_not_empty")
                 api.list_page(dst, 1)
             else:
-                verify_file(rel, True)
+                verify_file(rel, True, require_content=True)
             receipt.update(stage="source_cleanup", status="unknown")
             directory, item = src.rsplit("/", 1)
             remove_owned(api, directory or "/", item)
@@ -380,7 +410,7 @@ def run_transfer(api, values, receipt):
                 api.list_page(dst, 1)
             else:
                 previous, evidence = verified[rel]
-                verify_target_after_source_removal(api.get_file(dst), previous, evidence, deadline)
+                verify_target_after_source_removal(fresh_file(api, dst), previous, evidence, deadline)
             receipt.update(status="running")
     receipt.update(stage="completed", status="succeeded",
                    outcome="moved" if operation == "move" else "copied")

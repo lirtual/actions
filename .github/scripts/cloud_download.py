@@ -245,12 +245,12 @@ def probe_aria2(api, deadline):
     raise TransferError("download_preflight", "aria2_rpc_unavailable")
 
 
-# OpenList v4.2.6 DownloadTask.Update publishes this projection only
-# after calling the selected provider's Status with the GID returned by
-# AddURL. 115-sdk-go v0.2.6 supplies the exact status strings below.
-# PikPak.Status has one synthetic non-match result ("the task has been
-# deleted"); exclude it. A bare/local Running state or progress is not
-# evidence. An empty provider message is valid for a matched PikPak task.
+# OpenList v4.2.6 exposes 115 Open's phase-specific SDK status strings.
+# PikPak only exposes the provider's arbitrary Message, not Phase.
+# DownloadTask.Update writes that message before the task manager records
+# failure, so even an empty message with Running and no error is ambiguous.
+# A completed, succeeded native task is positive evidence; an ambiguous
+# PikPak task is Unknown at the deadline, never accepted from a prefix.
 NATIVE_ACCEPTANCE_BUDGET = 60
 _115_ACCEPTED = {
     "[115 Open]: Ready to start offline download",
@@ -270,9 +270,10 @@ def native_observation(info, tool, expected_name):
     if tool == "PikPak" and status == "[PikPak]: the task has been deleted":
         return "unknown"
     if info["state"] in (4, 7):
-        # A local terminal failure may be a lost provider response, not a
-        # provider rejection. Do not infer that no remote effect occurred.
-        if (tool == "PikPak" and isinstance(status, str)
+        # A terminal local failure may be a lost provider response, not a
+        # provider rejection. Only the explicit remote-failure projection
+        # produced by Update is evidence of rejection.
+        if (tool == "PikPak" and info["state"] == 7
                 and status.startswith("[PikPak]: ")
                 and info.get("error") == f'failed to download {info.get("id")}, error: {status[len("[PikPak]: "):]}'):
             return "rejected"
@@ -281,14 +282,17 @@ def native_observation(info, tool, expected_name):
         return None
     if tool == "115 Open" and status in _115_ACCEPTED:
         return "accepted"
-    if (tool == "PikPak" and isinstance(status, str)
-            and status.startswith("[PikPak]: ")):
+    if (tool == "PikPak" and info["state"] == 2
+            and status == "offline download completed, maybe transferring"):
+        # Pinned Run falls through the case-sensitive "Pikpak" check and
+        # writes this completion status only after Update succeeds.
         return "accepted"
     return None
 
 
 def submit_native(api, urls, destination, tool, receipt):
-    counts = {"accepted": 0, "rejected": 0, "unknown": 0}
+    deadline = time.monotonic() + NATIVE_ACCEPTANCE_BUDGET
+    counts = {"accepted": 0, "rejected": 0, "unknown": 0, "not_submitted": 0}
     pending = {}
     uncertain_urls = set()
 
@@ -298,11 +302,18 @@ def submit_native(api, urls, destination, tool, receipt):
                        url_index=index, download_task_id=task_id,
                        accepted_urls=counts["accepted"],
                        rejected_urls=counts["rejected"],
-                       unknown_urls=counts["unknown"])
+                       unknown_urls=counts["unknown"],
+                       not_submitted_urls=counts["not_submitted"])
 
     for index, url in enumerate(urls, 1):
+        if time.monotonic() >= deadline:
+            # The remainder has not reached AddURL. Record it once, rather
+            # than spend unbounded time writing individual checkpoints.
+            counts["not_submitted"] += len(urls) - index
+            record(index, None, "not_submitted")
+            break
         if url in uncertain_urls:
-            record(index, None, "unknown")
+            record(index, None, "not_submitted")
             continue
         receipt.update(stage="download_submit", status="unknown",
                        url_index=index, download_task_id=None)
@@ -310,13 +321,17 @@ def submit_native(api, urls, destination, tool, receipt):
             data = api.call("/api/fs/add_offline_download", method="POST", payload={
                 "path": destination, "urls": [url], "tool": tool,
                 "delete_policy": "delete_never",
-            })
+            }, deadline=deadline)
             task_id, = task_ids(data, 1)
             if task_id in pending:
                 raise TransferError("task_submit", "task_identity_ambiguous", "unknown")
         except TransferError as exc:
             # The pinned handler rejects malformed/unauthorized requests
             # before AddURL. Other failures may follow an external effect.
+            if exc.reason == "request_deadline_before_start":
+                counts["not_submitted"] += len(urls) - index
+                record(index, None, "not_submitted")
+                break
             if getattr(exc, "api_code", None) in (400, 403):
                 record(index, None, "rejected")
             else:
@@ -328,14 +343,15 @@ def submit_native(api, urls, destination, tool, receipt):
                        download_task_id=task_id,
                        submitted_urls=receipt.value["submitted_urls"] + 1)
 
-    deadline = time.monotonic() + NATIVE_ACCEPTANCE_BUDGET
     while pending and time.monotonic() < deadline:
         for task_id, (index, name) in list(pending.items()):
             if time.monotonic() >= deadline:
                 break
             try:
-                outcome = native_observation(task_info(api, "offline_download", task_id),
-                                             tool, name)
+                info = task_info(api, "offline_download", task_id, deadline=deadline)
+                if time.monotonic() >= deadline:
+                    break
+                outcome = native_observation(info, tool, name)
             except TransferError:
                 continue  # A bounded read-only reconciliation, never AddURL again.
             if outcome is not None:
@@ -354,6 +370,7 @@ def submit_native(api, urls, destination, tool, receipt):
                    outcome=outcome)
     if outcome != "submitted":
         raise TransferError("native_acceptance", "native_submission_unconfirmed" if counts["unknown"]
+                            else "native_submission_incomplete" if counts["not_submitted"]
                             else "native_submission_rejected",
                             "unknown" if counts["unknown"] else "failed")
 
@@ -363,7 +380,7 @@ def run_download(api, values, receipt):
     deadline = time.monotonic() + OPERATION_BUDGET
     receipt.update(stage="preflight", tool=tool, total_urls=len(urls),
                    submitted_urls=0, completed_urls=0, verified_files=0, cleaned_urls=0,
-                   accepted_urls=0, rejected_urls=0, unknown_urls=0)
+                   accepted_urls=0, rejected_urls=0, unknown_urls=0, not_submitted_urls=0)
     api.list_page(destination, 1)
     source, mount = choose_source(api, destination, tool)
     api.list_page(source, 1)

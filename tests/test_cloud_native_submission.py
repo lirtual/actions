@@ -14,7 +14,7 @@ class Offline(Native):
         self.last = None
     def storages(self):
         return [{'mount_path':'/source','driver':self.tool,'status':'work','disabled':False}]
-    def call(self, route, method='GET', payload=None, query=None):
+    def call(self, route, method='GET', payload=None, query=None, *, deadline=None):
         self.calls.append((route,payload,query))
         if route == '/api/public/offline_download_tools':
             return [self.tool]
@@ -47,10 +47,21 @@ class NativeSubmissionTests(unittest.TestCase):
         self.assertEqual(r.value['accepted_urls'],1)
         self.assertEqual(len(api.downloads),1)
         self.assertFalse(any(x[0] in ('/api/fs/mkdir','/api/fs/copy','/api/fs/remove') for x in api.calls))
-    def test_pikpak_exact_gid_match_projection_at_zero_percent(self):
-        api,r = self.run_one('PikPak',[{'state':1,'status':'[PikPak]: ','progress':0}])
-        self.assertEqual(r.value['accepted_urls'],1)
-        self.assertEqual(len(api.downloads),1)
+    def test_pikpak_running_even_with_empty_message_is_unconfirmed(self):
+        api, receipt = Offline('PikPak', [{'state':1,'status':'[PikPak]: ','progress':0}]), Receipt()
+        with patch.object(cloud, 'NATIVE_ACCEPTANCE_BUDGET', 0.01), patch.object(cloud.time, 'sleep'):
+            with self.assertRaises(cloud.TransferError):
+                cloud.run_download(api, (ATTEMPT, URLS[:1], DEST, 'PikPak'), receipt)
+        self.assertEqual(receipt.value['accepted_urls'], 0)
+        self.assertEqual(receipt.value['unknown_urls'], 1)
+        self.assertEqual(len(api.downloads), 1)
+
+    def test_pikpak_completed_and_succeeded_within_budget_is_positive_evidence(self):
+        api, receipt = self.run_one('PikPak', [{'state':2,
+            'status':'offline download completed, maybe transferring','progress':100}])
+        self.assertEqual(receipt.value['accepted_urls'], 1)
+        self.assertEqual(len(api.downloads), 1)
+
     def test_mismatch_before_submit(self):
         api = Native()
         r=Receipt()
@@ -87,7 +98,7 @@ class NativeSubmissionTests(unittest.TestCase):
     def test_lost_submission_not_replayed(self):
         api=Offline('115 Open',[])
         call=api.call
-        def lost(route,method='GET',payload=None,query=None):
+        def lost(route,method='GET',payload=None,query=None,**kwargs):
             result=call(route,method,payload,query)
             if route=='/api/fs/add_offline_download':
                 raise cloud.TransferError('openlist_api','request_unavailable','unknown')
@@ -97,4 +108,37 @@ class NativeSubmissionTests(unittest.TestCase):
         with self.assertRaises(cloud.TransferError):
             cloud.run_download(api,(ATTEMPT,[URLS[0],URLS[0]],DEST,'115 Open'),r)
         self.assertEqual(len(api.downloads),1)
-        self.assertEqual(r.value['unknown_urls'],2)
+        self.assertEqual(r.value['unknown_urls'],1)
+        self.assertEqual(r.value['not_submitted_urls'],1)
+
+    def test_pikpak_failure_transition_cannot_be_accepted(self):
+        api = Offline('PikPak', [
+            {'state': 1, 'status': '[PikPak]: quota exceeded', 'error': ''},
+            {'state': 7, 'status': '[PikPak]: quota exceeded',
+             'error': 'failed to download download-1, error: quota exceeded'},
+        ])
+        receipt = Receipt()
+        with patch.object(cloud.time, 'sleep'):
+            with self.assertRaises(cloud.TransferError):
+                cloud.run_download(api, (ATTEMPT, URLS[:1], DEST, 'PikPak'), receipt)
+        self.assertEqual(receipt.value['accepted_urls'], 0)
+        self.assertEqual(receipt.value['rejected_urls'], 1)
+
+    def test_budget_includes_submission_and_stops_unattempted_urls(self):
+        api = Offline('115 Open', [])
+        clock = [100.0]
+        original = api.call
+        def slow(route, method='GET', payload=None, query=None, **kwargs):
+            result = original(route, method, payload, query)
+            if route == '/api/fs/add_offline_download':
+                clock[0] += 61
+                raise cloud.TransferError('openlist_api', 'request_unavailable', 'unknown')
+            return result
+        api.call = slow
+        receipt = Receipt()
+        with patch.object(cloud.time, 'monotonic', side_effect=lambda: clock[0]):
+            with self.assertRaises(cloud.TransferError):
+                cloud.run_download(api, (ATTEMPT, URLS, DEST, '115 Open'), receipt)
+        self.assertEqual(len(api.downloads), 1)
+        self.assertEqual(receipt.value['unknown_urls'], 1)
+        self.assertEqual(receipt.value['not_submitted_urls'], 1)

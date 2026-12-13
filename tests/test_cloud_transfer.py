@@ -118,3 +118,65 @@ class TransferTests(unittest.TestCase):
         self.assertIn('/source/selected/empty',api.tree)
         self.assertEqual(sum(x[0]=='/api/fs/remove' for x in api.calls),2)
         self.assertEqual(api.tree[DEST+'/selected/folder/one'],b'one')
+
+    def test_move_detects_same_size_same_timestamp_content_change_on_either_side(self):
+        import hashlib
+        import openlist_api
+        for changed in ('/source/other', DEST + '/other'):
+            with self.subTest(changed=changed):
+                api, receipt = Storage(), Receipt()
+                def metadata(path):
+                    content = api.tree[path]
+                    return {'size': len(content), 'is_dir': False,
+                            'modified': '2026-12-11T00:00:00Z',
+                            'created': '2026-12-10T00:00:00Z',
+                            'raw_url': 'https://fixture.test' + path}
+                api.get_file = metadata
+                def digest(url, size, deadline, algorithm='sha256'):
+                    path = url.removeprefix('https://fixture.test')
+                    return hashlib.new(algorithm, api.tree[path]).hexdigest()
+                delivery = transfer.deliver_tree
+                def mutate_after_delivery(*args, **kwargs):
+                    files = delivery(*args, **kwargs)
+                    api.tree[changed] = b'ALTER'
+                    return files
+                with patch.object(transfer, 'deliver_tree', side_effect=mutate_after_delivery), \
+                     patch.object(openlist_api, 'stream_sha256', side_effect=digest), \
+                     patch.object(openlist_api, 'stream_hash', side_effect=digest), \
+                     patch.object(transfer, 'stream_hash', side_effect=digest), \
+                     patch.object(openlist_api, 'probe_readable'):
+                    with self.assertRaises(transfer.TransferError):
+                        transfer.run_transfer(api, (ATTEMPT, '/source/other', DEST, 'move'), receipt)
+                self.assertIn('/source/other', api.tree)
+                self.assertFalse(any(x[0] == '/api/fs/remove' for x in api.calls))
+                self.assertEqual(api.tree[changed], b'ALTER')
+
+    def test_directory_move_validates_every_file_before_first_removal(self):
+        import hashlib
+        import openlist_api
+        for changed in ('/source/selected/folder/z', DEST + '/selected/folder/z'):
+            with self.subTest(changed=changed):
+                api, receipt = Storage(extra={'/source/selected/folder/z': b'old'}), Receipt()
+                def metadata(path):
+                    return {'size': len(api.tree[path]), 'is_dir': False,
+                            'modified': '2026-12-11T00:00:00Z',
+                            'created': '2026-12-10T00:00:00Z',
+                            'raw_url': 'https://fixture.test' + path}
+                api.get_file = metadata
+                def digest(url, size, deadline, algorithm='sha256'):
+                    return hashlib.new(algorithm, api.tree[url.removeprefix('https://fixture.test')]).hexdigest()
+                delivery = transfer.deliver_tree
+                def mutate(*args, **kwargs):
+                    files = delivery(*args, **kwargs)
+                    api.tree[changed] = b'new'
+                    return files
+                with patch.object(transfer, 'deliver_tree', side_effect=mutate), \
+                     patch.object(openlist_api, 'stream_sha256', side_effect=digest), \
+                     patch.object(openlist_api, 'stream_hash', side_effect=digest), \
+                     patch.object(transfer, 'stream_hash', side_effect=digest), \
+                     patch.object(openlist_api, 'probe_readable'):
+                    with self.assertRaises(transfer.TransferError):
+                        transfer.run_transfer(api, (ATTEMPT, '/source/selected', DEST, 'move'), receipt)
+                self.assertEqual(api.tree.get('/source/selected/folder/one'), b'one')
+                self.assertFalse(any(x[0] == '/api/fs/remove' for x in api.calls))
+                self.assertEqual(receipt.value['removed_files'], 0)
