@@ -67,6 +67,66 @@ class SessionProtocolTests(unittest.TestCase):
                 with self.subTest(name=name, value=value), self.assertRaises(ValueError):
                     session.configuration()
 
+    def test_tunnel_credentials_use_oidc_and_private_token_file(self):
+        import contextlib
+        import io
+        import stat
+        with tempfile.TemporaryDirectory() as path:
+            env = {**self.settings(), "RUNNER_TEMP": path, "GITHUB_WORKFLOW": "chrome",
+                   "DURATION_MINUTES": "7"}
+            token = "fixture-native-connector-token"
+            reply = _MemoryReply({"result": "tunnel_credentials",
+                                  "origin": "https://chrome.sessions.example.invalid", "token": token})
+            stdout = io.StringIO()
+            with mock.patch.dict(os.environ, env, clear=True), \
+                 mock.patch.object(session, "session_deadline", return_value=10**10), \
+                 mock.patch.object(session, "github_token", return_value="signed-jwt"), \
+                 mock.patch.object(session.OPENER, "open", return_value=reply) as opening, \
+                 contextlib.redirect_stdout(stdout):
+                session.prepare_tunnel_credentials()
+                request = opening.call_args.args[0]
+                self.assertEqual(request.full_url, "https://example.test/github/action/tunnel")
+                self.assertEqual(json.loads(request.data), {"attemptId": ATTEMPT, "durationMinutes": 7})
+                self.assertEqual(request.get_header("Authorization"), "Bearer signed-jwt")
+                with self.assertRaisesRegex(ValueError, "already_prepared"):
+                    session.prepare_tunnel_credentials()
+                self.assertEqual(opening.call_count, 1)
+            root = Path(path) / "session-tunnel-credentials"
+            self.assertEqual(stat.S_IMODE(root.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE((root / "token").stat().st_mode), 0o600)
+            self.assertEqual((root / "token").read_text(), token + "\n")
+            self.assertEqual((root / "origin").read_text(), "https://chrome.sessions.example.invalid\n")
+            self.assertNotIn(token, stdout.getvalue())
+
+    def test_tunnel_credentials_reject_wrong_service_response_and_expired_job(self):
+        with tempfile.TemporaryDirectory() as path:
+            env = {**self.settings(), "RUNNER_TEMP": path, "GITHUB_WORKFLOW": "ubuntu",
+                   "DURATION_MINUTES": "7"}
+            origin = "https://ubuntu.sessions.example.invalid"
+            data = {"result": "tunnel_credentials", "origin": origin, "token": "fixture"}
+            with mock.patch.dict(os.environ, env, clear=True), \
+                 mock.patch.object(session, "session_deadline", return_value=10**10), \
+                 mock.patch.object(session, "github_token", return_value="signed-jwt"):
+                for change in [{"origin": "https://chrome.sessions.example.invalid"},
+                               {"origin": "https://ubuntu.trycloudflare.com"},
+                               {"origin": origin + "/evil"}, {"token": "bad\nsecret"},
+                               {"unexpected": True}]:
+                    with self.subTest(change=change), \
+                         mock.patch.object(session.OPENER, "open", return_value=_MemoryReply({**data, **change})):
+                        with self.assertRaisesRegex(ValueError, "credential_unavailable"):
+                            session.prepare_tunnel_credentials()
+                    self.assertFalse((Path(path) / "session-tunnel-credentials").exists())
+                with mock.patch.object(session, "session_deadline", return_value=0), \
+                     mock.patch.object(session.OPENER, "open") as opening:
+                    with self.assertRaisesRegex(ValueError, "session_expired"):
+                        session.prepare_tunnel_credentials()
+                    opening.assert_not_called()
+                os.environ["GITHUB_WORKFLOW"] = "media-download"
+                with mock.patch.object(session.OPENER, "open") as opening:
+                    with self.assertRaisesRegex(ValueError, "service_invalid"):
+                        session.prepare_tunnel_credentials()
+                    opening.assert_not_called()
+
     def test_signed_result_uses_shared_bounded_private_receipt(self):
         with tempfile.TemporaryDirectory() as temp:
             result_path = Path(temp) / "receipt.json"
