@@ -34,7 +34,8 @@ class CloudReceipt:
         self._checkpoint()
 
     def _write(self, initial: bool = False):
-        data = json.dumps(self.value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        data = json.dumps({key: value for key, value in self.value.items() if value is not None and key != "attempt_id"},
+                          ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(data) > 3500:
             raise TransferError(self.value.get("stage", "receipt"), "receipt_too_large")
         if initial:
@@ -74,6 +75,25 @@ class CloudReceipt:
         # phase and fixed reason codes; never URLs or remote paths.
         print("Cloud task checkpoint: " + json.dumps(self.value, separators=(",", ":")),
               flush=True)
+
+
+def finish_failure(receipt, reason, status):
+    value = receipt.value
+    outcome = value.get("outcome")
+    if outcome not in ("partial", "unknown", "failed"):
+        progressed = any(value.get(key, 0) for key in
+                         ("accepted_urls", "completed_urls", "verified_files", "removed_files", "removed_dirs"))
+        outcome = "partial" if progressed else "unknown" if status == "unknown" else "failed"
+    summary = value.get("summary") if value.get("outcome") == outcome else None
+    if not summary:
+        summary = "操作未完成，部分内容已核实。" if outcome == "partial" else (
+            "操作结果未确认。" if outcome == "unknown" else "操作未完成。")
+        if status == "unknown":
+            summary += " 请核实原任务和网盘状态，不要直接重试。"
+        elif outcome == "partial":
+            summary += " 请核实已交付及尚未完成的内容后再续办。"
+    receipt.update(status=status, outcome=outcome, summary=summary, reason=reason,
+                   resume_condition="reconcile_original_attempt_no_replay")
 
 
 def list_entries(api, path):
@@ -413,7 +433,9 @@ def run_transfer(api, values, receipt):
                 verify_target_after_source_removal(fresh_file(api, dst), previous, evidence, deadline)
             receipt.update(status="running")
     receipt.update(stage="completed", status="succeeded",
-                   outcome="moved" if operation == "move" else "copied")
+                   outcome="moved" if operation == "move" else "copied",
+                   summary="移动完成，目标内容已校验，选定源已清理。" if operation == "move"
+                   else "复制完成，目标内容已校验，源文件保留。")
 
 
 def main():
@@ -430,12 +452,10 @@ def main():
         return 0
     except TransferError as exc:
         status = "unknown" if receipt.value["status"] == "unknown" or exc.status == "unknown" else "failed"
-        receipt.update(status=status, reason=exc.reason,
-                       resume_condition="reconcile_original_attempt_no_replay")
+        finish_failure(receipt, exc.reason, status)
         return 1
     except Exception:
-        receipt.update(status="unknown", reason="unexpected_local_error",
-                       resume_condition="reconcile_original_attempt_no_replay")
+        finish_failure(receipt, "unexpected_local_error", "unknown")
         return 1
 
 

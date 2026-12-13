@@ -257,11 +257,17 @@ task ID, running state or progress alone is not acceptance. The fixed
 OpenList 4.2.6 API exposes phase-specific 115 Open statuses but only
 arbitrary PikPak messages, not the PikPak phase. Until reliable PikPak
 acceptance evidence is available, an ambiguous in-progress task is
-reported as unknown; a succeeded native task observed within the same
+reported as unknown; the bounded execution ends and asks the user to
+check the original task in the provider UI, rather than retrying or
+waiting for an upstream change; a succeeded native task observed within the same
 budget is positive evidence. Submission and confirmation share a
 60-second budget; requests use the remaining time and undispatched links
 are counted separately from uncertain submissions. No unconfirmed
-submission is retried. A submitted result does not mean download completed.
+submission is retried. A submitted result does not mean download completed. An unconfirmed or
+failed operation retains its nonzero exit status. Both Tasks declare
+closed structured outputs using their existing signed receipt, including
+actual outcome, counts and a human-readable summary. Absent identifiers
+are omitted rather than represented by null.
 
 Cloud Transfer independently accepts an existing file or directory
 (`source`), existing destination directory (`path`), and `operation`

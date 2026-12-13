@@ -19,7 +19,7 @@ from openlist_api import (
 )
 
 from cloud_transfer import (CloudReceipt, list_entries, remote_tree, task_ids,
-    ensure_directory, verify_evidence, copy_file, remove_owned, deliver_tree)
+    ensure_directory, verify_evidence, copy_file, remove_owned, deliver_tree, finish_failure)
 
 TOOLS = {"aria2": {"http", "https", "ftp", "magnet"},
          "PikPak": {"http", "https", "magnet"},
@@ -364,10 +364,17 @@ def submit_native(api, urls, destination, tool, receipt):
     outcome = ("submitted" if counts["accepted"] == len(urls) else
                "partial" if counts["accepted"] else
                "unknown" if counts["unknown"] else "failed")
+    if outcome == "submitted":
+        summary = f"已确认 {counts['accepted']} 个离线任务受理。请在网盘查看下载进度。"
+    else:
+        summary = (f"离线任务：已确认受理 {counts['accepted']}，明确拒绝 {counts['rejected']}，"
+                   f"受理未确认 {counts['unknown']}，未提交 {counts['not_submitted']}。")
+        if counts["unknown"]:
+            summary += " 请在网盘核实原任务，不要重复提交。"
     receipt.update(stage="completed" if outcome == "submitted" else "native_acceptance",
                    status="succeeded" if outcome == "submitted" else
                    "unknown" if counts["unknown"] else "failed",
-                   outcome=outcome)
+                   outcome=outcome, summary=summary)
     if outcome != "submitted":
         raise TransferError("native_acceptance", "native_submission_unconfirmed" if counts["unknown"]
                             else "native_submission_incomplete" if counts["not_submitted"]
@@ -477,7 +484,8 @@ def run_download(api, values, receipt):
     if list_entries(api, batch):
         raise TransferError("source_cleanup", "batch_directory_not_empty", "unknown")
     remove_owned(api, source, PurePosixPath(batch).name)
-    receipt.update(stage="completed", status="succeeded", outcome="downloaded")
+    receipt.update(stage="completed", status="succeeded", outcome="downloaded",
+                   summary="下载完成，目标文件已校验。")
 
 
 def main():
@@ -492,12 +500,10 @@ def main():
         return 0
     except TransferError as exc:
         status = "unknown" if receipt.value["status"] == "unknown" or exc.status == "unknown" else "failed"
-        receipt.update(status=status, reason=exc.reason,
-                       resume_condition="reconcile_original_attempt_no_replay")
+        finish_failure(receipt, exc.reason, status)
         return 1
     except Exception:
-        receipt.update(status="unknown", reason="unexpected_local_error",
-                       resume_condition="reconcile_original_attempt_no_replay")
+        finish_failure(receipt, "unexpected_local_error", "unknown")
         return 1
 
 
