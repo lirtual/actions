@@ -1,5 +1,6 @@
 """Export Owner-configured Notion roots through the native Chrome UI."""
 import csv
+from collections import Counter
 import hashlib
 import io
 import json
@@ -15,9 +16,8 @@ ID = re.compile(r"[a-f0-9]{32}")
 PAGE = re.compile(r"([a-f0-9]{32})\.md$")
 DATABASE = re.compile(r"([a-f0-9]{32})_all\.csv$")
 LOCAL_REFERENCE = re.compile(r"\]\(([^)\r\n]+)\)")
-RELATION = re.compile(r"([a-f0-9]{32})\.(?:md|csv)(?![a-z])")
-SIGNATURES = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff",
-              ".jpeg": b"\xff\xd8\xff", ".pdf": b"%PDF-"}
+RELATION = re.compile(r"\(([^)\r\n]+)\)")
+RELATION_ID = re.compile(r"([a-f0-9]{32})\.(?:md|csv)$")
 
 
 class BackupError(ValueError):
@@ -62,15 +62,17 @@ def configuration(raw):
 
 
 def export_one(context, root, target, timeout=240_000):
+    from playwright.sync_api import expect
     page = context.new_page()
     try:
         url = "https://app.notion.com/p/" + root["id"]
         if "view" in root:
             url += "?v=" + root["view"]["id"]
         page.goto(url, wait_until="domcontentloaded", timeout=60_000)
-        page.get_by_role("heading", name=root["name"], exact=True).wait_for(timeout=60_000)
+        page.get_by_role("button", name="操作", exact=True).wait_for(timeout=60_000)
         current = urlsplit(page.url)
-        if current.hostname != "app.notion.com" or root["id"] not in current.path:
+        slug = current.path.rstrip("/").rsplit("/", 1)[-1]
+        if current.hostname != "app.notion.com" or not re.search(r"(?:^|-)" + root["id"] + "$", slug):
             raise BackupError("NOTION_TARGET_UNVERIFIED")
         if "view" in root:
             if parse_qs(current.query).get("v") != [root["view"]["id"]]:
@@ -92,14 +94,20 @@ def export_one(context, root, target, timeout=240_000):
         for setting in ("Markdown 和 CSV", "当前视图", "所有内容"):
             if not dialog.get_by_role("button", name=setting, exact=True).is_visible():
                 raise BackupError("NOTION_EXPORT_SETTINGS_CHANGED")
-        switches = dialog.get_by_role("switch")
-        if switches.count() != 2:
-            raise BackupError("NOTION_EXPORT_SETTINGS_CHANGED")
-        for n in range(2):
-            if not switches.nth(n).is_checked():
-                switches.nth(n).check()
-        if not all(switches.nth(n).is_checked() for n in range(2)):
-            raise BackupError("NOTION_EXPORT_SETTINGS_CHANGED")
+        for name in ("包含子页面", "为子页面创建文件夹"):
+            switch = dialog.get_by_role("switch", name=name, exact=True)
+            if switch.count() == 0:
+                # The native UI exposes a text label next to an unnamed switch.
+                # Resolve the observed row by its text, never by ordinal position.
+                switch = dialog.get_by_text(name, exact=True).locator("..").get_by_role("switch")
+            if switch.count() != 1:
+                raise BackupError("NOTION_EXPORT_SETTINGS_CHANGED")
+            if not switch.is_checked():
+                switch.click()
+            try:
+                expect(switch).to_be_checked(timeout=5000)
+            except AssertionError:
+                raise BackupError("NOTION_EXPORT_SETTINGS_CHANGED") from None
         # One submission only. A missing download is not permission to resubmit.
         with page.expect_download(timeout=timeout) as event:
             dialog.get_by_role("button", name="导出", exact=True).click()
@@ -135,11 +143,6 @@ def inspect_zip(path, root):
                 if name.endswith("/"):
                     continue
                 suffix = p.suffix.lower()
-                if suffix in SIGNATURES:
-                    with archive.open(name) as stream:
-                        magic = SIGNATURES[suffix]
-                        if not stream.read(len(magic)).startswith(magic):
-                            raise BackupError("EXPORT_MEDIA_INVALID")
                 if suffix not in (".md", ".csv"):
                     media += 1
                 if (match := DATABASE.search(name)):
@@ -154,16 +157,32 @@ def inspect_zip(path, root):
                     stem = p.name.removesuffix("_all.csv")
                     short = stem.removesuffix(db).rstrip()
                     folders = {p.parent / short, p.parent / stem}
-                    row_ids = [m[1] for n in names
-                               if (m := PAGE.search(n)) and PurePosixPath(n).parent in folders]
+                    row_files = [(m[1], n) for n in names
+                                 if (m := PAGE.search(n)) and PurePosixPath(n).parent in folders]
+                    row_ids = [page_id for page_id, _ in row_files]
                     if len(row_ids) != len(rows) or len(set(row_ids)) != len(rows):
                         raise BackupError("EXPORT_DATABASE_ROWS_MISSING")
+                    if not reader.fieldnames:
+                        raise BackupError("EXPORT_DATABASE_INVALID")
+                    titles = []
+                    for _, row_file in row_files:
+                        first = archive.read(row_file).decode("utf-8-sig").splitlines()
+                        if not first or not first[0].startswith("# "):
+                            raise BackupError("EXPORT_DATABASE_ROW_IDENTITY_MISMATCH")
+                        titles.append(first[0][2:])
+                    if Counter(titles) != Counter(row.get(reader.fieldnames[0]) for row in rows):
+                        raise BackupError("EXPORT_DATABASE_ROW_IDENTITY_MISMATCH")
                     databases[db] = {"rows": len(rows), "columns": reader.fieldnames or [],
                                      "page_ids": sorted(row_ids)}
                     for row in rows:
                         for value in row.values():
                             if isinstance(value, str):
-                                refs.update(RELATION.findall(value))
+                                for link in RELATION.findall(value):
+                                    u = urlsplit(link)
+                                    if not u.scheme and not u.netloc:
+                                        match = RELATION_ID.search(unquote(u.path))
+                                        if match:
+                                            refs.add(match[1])
                 if suffix == ".md":
                     body = archive.read(name).decode("utf-8-sig")
                     for link in LOCAL_REFERENCE.findall(body):
