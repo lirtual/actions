@@ -15,9 +15,56 @@ import zipfile
 ID = re.compile(r"[a-f0-9]{32}")
 PAGE = re.compile(r"([a-f0-9]{32})\.md$")
 DATABASE = re.compile(r"([a-f0-9]{32})_all\.csv$")
-LOCAL_REFERENCE = re.compile(r"\]\(([^)\r\n]+)\)")
-RELATION = re.compile(r"\(([^)\r\n]+)\)")
-RELATION_ID = re.compile(r"([a-f0-9]{32})\.(?:md|csv)$")
+# Notion's native local links are inline Markdown destinations; code examples
+# are literal content. Its relation cells serialize complete title/path pairs.
+LOCAL_REFERENCE = re.compile(r"(?<!\\)\[[^\]\r\n]*\]\(([^)\r\n]+)\)")
+FENCE = re.compile(r"^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})(.*)$")
+INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
+RELATION = re.compile(r" \(([^()\r\n]+)\)(?=,\s*|$)")
+NATIVE_DOCUMENT = re.compile(r"([a-f0-9]{32})(?:_all)?\.(?:md|csv)$")
+
+
+def local_path(link):
+    url = urlsplit(link.strip().strip("<>"))
+    if url.scheme or url.netloc or not url.path:
+        return None
+    return unquote(url.path).replace("\\ ", " ")
+
+
+def markdown_links(body):
+    fence = None
+    for line in body.splitlines():
+        marker = FENCE.match(line)
+        if fence:
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                fence = None
+            continue
+        if marker:
+            fence = marker[1]
+            continue
+        yield from LOCAL_REFERENCE.findall(INLINE_CODE.sub("", line))
+
+
+def relation_ids(value):
+    """Recognize the observed native title (relative/path-ID.md) cell form."""
+    value = value.strip()
+    matches = list(RELATION.finditer(value))
+    if not matches or matches[-1].end() != len(value):
+        return ()
+    ids, end = [], 0
+    for match in matches:
+        title = value[end:match.start()].strip()
+        if end:
+            if not title.startswith(","):
+                return ()
+            title = title[1:].strip()
+        path = local_path(match[1])
+        native = NATIVE_DOCUMENT.search(path) if path else None
+        if not title or not native or "/" not in path:
+            return ()
+        ids.append(native[1])
+        end = match.end()
+    return ids
 
 
 class BackupError(ValueError):
@@ -136,15 +183,15 @@ def inspect_zip(path, root):
             pages = {m[1] for n in names if (m := PAGE.search(n))}
             databases = {}
             refs = set()
-            media = 0
+            documents = set()
+            assets = set()
             links = 0
             for name in sorted(names):
                 p = PurePosixPath(name)
                 if name.endswith("/"):
                     continue
-                suffix = p.suffix.lower()
-                if suffix not in (".md", ".csv"):
-                    media += 1
+                if not NATIVE_DOCUMENT.search(name):
+                    assets.add(name)
                 if (match := DATABASE.search(name)):
                     db = match[1]
                     if db in databases:
@@ -177,35 +224,40 @@ def inspect_zip(path, root):
                     for row in rows:
                         for value in row.values():
                             if isinstance(value, str):
-                                for link in RELATION.findall(value):
-                                    u = urlsplit(link)
-                                    if not u.scheme and not u.netloc:
-                                        match = RELATION_ID.search(unquote(u.path))
-                                        if match:
-                                            refs.add(match[1])
-                if suffix == ".md":
+                                refs.update(relation_ids(value))
+                if (page := PAGE.search(name)):
                     body = archive.read(name).decode("utf-8-sig")
-                    for link in LOCAL_REFERENCE.findall(body):
-                        u = urlsplit(link.strip().strip("<>"))
-                        if u.scheme or u.netloc or not u.path:
+                    for link in markdown_links(body):
+                        decoded = local_path(link)
+                        if not decoded:
                             continue
-                        decoded = unquote(u.path).replace("\\ ", " ")
-                        ext = PurePosixPath(decoded).suffix.lower()
-                        if not ext or ext in (".md", ".csv"):
+                        target = posixpath.normpath(posixpath.join(str(p.parent), decoded))
+                        native = NATIVE_DOCUMENT.search(decoded)
+                        # Native page/database links carry a stable identity, and
+                        # may refer to another one of the exported scopes.
+                        # A file in this page's attachment folder is still an
+                        # attachment even if its name happens to end in an ID.
+                        folders = {p.stem, p.stem.removesuffix(page[1]).rstrip()}
+                        own_folder = PurePosixPath(decoded).parts[0] in folders
+                        if native and target in names:
+                            continue
+                        if native and not own_folder:
+                            documents.add(native[1])
                             continue
                         links += 1
-                        if posixpath.normpath(posixpath.join(str(p.parent), decoded)) not in names:
+                        if target not in names or target.endswith("/"):
                             raise BackupError("EXPORT_ATTACHMENT_MISSING")
+                        assets.add(target)
             if (root["id"] not in pages and root["id"] not in databases
                     or not set(root["databases"]) <= set(databases)):
                 raise BackupError("EXPORT_SCOPE_MISSING")
             result = {"markdown": sum(n.endswith(".md") for n in names),
                       "csv": sum(n.endswith(".csv") for n in names),
-                      "assets": media, "local_asset_references": links,
+                      "assets": len(assets), "local_asset_references": links,
                       "databases": databases, "bytes": Path(path).stat().st_size}
             with Path(path).open("rb") as stream:
                 result["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
-            return result, pages, refs
+            return result, pages, refs | documents
     except BackupError:
         raise
     except (OSError, ValueError, UnicodeError, zipfile.BadZipFile, RuntimeError):

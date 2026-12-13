@@ -176,22 +176,25 @@ def prune(store, destination, current_name):
     """Keep the newest two content-verified automatic archives."""
     members = store.list_members(destination, AUTO_NAME.fullmatch)
     valid = []
+    invalid = 0
     for name, actual in members.items():
         match = AUTO_NAME.fullmatch(name)
         if match and actual["size"] > 0 and actual["md5"] == match[1]:
             valid.append((name, actual))
+        else:
+            invalid += 1
     valid.sort(reverse=True)
     retained = valid[:2]
     if current_name not in {name for name, _ in retained}:
         raise BackupError("RETENTION_CURRENT_ARCHIVE_UNVERIFIED")
     if len(retained) < 2:
-        return len(retained)
+        return len(retained), invalid
     for name, expected in retained:
         if store.inspect(destination + "/" + name) != expected:
             raise BackupError("RETENTION_STATE_CHANGED")
     for name, expected in valid[2:]:
         store.delete_verified(destination + "/" + name, expected)
-    return len(retained)
+    return len(retained), invalid
 
 
 def publish():
@@ -232,9 +235,14 @@ def publish():
         readback.unlink()
         receipt("unknown", "retention", "New backup verified; retention not confirmed",
                 backup_verified=True, **evidence)
-        retained = prune(store, destination, name)
+        retained, invalid = prune(store, destination, name)
     except UploadError as error:
         raise BackupError(str(error)) from None
+    if invalid:
+        receipt("failed", "retention",
+                f"New backup verified; {invalid} historical automatic archive(s) failed integrity checks",
+                backup_verified=True, retained=retained, reason="RETENTION_HISTORY_INVALID", **evidence)
+        raise BackupError("RETENTION_HISTORY_INVALID")
     receipt("succeeded", "complete", "Notion backup uploaded and read back",
             backup_verified=True, retained=retained, **evidence)
 

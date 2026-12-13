@@ -119,7 +119,10 @@ automatic archives, remove only older valid automatic archives. Never prune
 manual archives or unmatched objects. Uncertain upload or deletion is
 reconciled against actual remote state; do not blindly rerun an uncertain
 effect. The signed result distinguishes verified backup bytes from incomplete
-retention. No external verification marker is needed.
+retention. A historical automatic archive with a mismatched checksum is kept,
+excluded from the valid count and reported as a retention failure even when
+the new backup is verified. Do not rerun the backup merely for that warning.
+No external verification marker is needed.
 
 Before enabling the weekly Workflow schedule, verify the newly saved Profile
 on an independent Runner, complete a real export and compare its scope to the
