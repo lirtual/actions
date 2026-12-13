@@ -99,7 +99,9 @@ class OpenListAPI:
         except Exception:
             raise TransferError("openlist_api", "response_invalid") from None
         if type(result) is not dict or result.get("code") != 200:
-            raise TransferError("openlist_api", "operation_rejected")
+            failure = TransferError("openlist_api", "operation_rejected")
+            failure.api_code = result.get("code") if type(result) is dict else None
+            raise failure
         return result.get("data")
 
     def list_page(self, path: str, page: int) -> tuple[list[dict], int]:

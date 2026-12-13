@@ -15,15 +15,15 @@ on:
         type: string
         required: true
       urls:
-        description: JSON array of download links
+        description: Download links
         type: string
         required: true
       path:
-        description: Existing OpenList destination directory
+        description: Destination
         type: string
         required: true
       tool:
-        description: OpenList native offline download tool
+        description: Tool
         type: choice
         default: aria2
         required: false
@@ -77,7 +77,7 @@ jobs:
           set -euo pipefail
           bash .github/scripts/start-openlist.sh --cloud-download
 
-      - name: Execute native offline downloads, verified transfer, and source cleanup
+      - name: Submit native offline downloads or deliver verified aria2 files
         id: download
         shell: bash
         env:
