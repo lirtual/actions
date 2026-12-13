@@ -128,7 +128,8 @@ def signed_status_payload(attempt, stage):
         if not locator.is_file() or locator.stat().st_size > 180:
             raise SafeProtocolError("session_locator_invalid")
         value = locator.read_text(encoding="ascii").strip()
-        if not re.fullmatch(r"https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com/?", value):
+        from session_tunnel import credential_origin
+        if value != credential_origin(temp / "session-tunnel-credentials", os.getenv("GITHUB_WORKFLOW", "")):
             raise SafeProtocolError("session_locator_invalid")
         payload["sessionUrl"] = value
     return payload
@@ -207,10 +208,8 @@ def prepare_tunnel_credentials():
         if type(data) is not dict or set(data) != {"result", "origin", "token"} or data["result"] != "tunnel_credentials":
             raise ValueError("invalid response")
         origin, token = data["origin"], data["token"]
-        if (not isinstance(origin, str) or len(origin) > 180 or
-                not re.fullmatch(r"https://" + re.escape(service) +
-                    r"\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", origin) or
-                origin.endswith(".trycloudflare.com") or
+        from session_tunnel import valid_origin
+        if (not valid_origin(origin, service) or
                 not isinstance(token, str) or not 1 <= len(token) <= 8192 or
                 not token.isascii() or any(ord(c) <= 32 or ord(c) >= 127 for c in token)):
             raise ValueError("invalid credential")
