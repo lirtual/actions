@@ -86,7 +86,7 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.u
    new URL('../apps/actions-worker/wrangler.jsonc',import.meta.url)),'utf8'));
   verifyActionsSource(c);
   if(process.argv[2]==='generate'){
-   const generated=generateActionsConfig(c,process.env.EMAIL_DOMAIN);
+   const generated=generateActionsConfig(c,process.argv[3]??process.env.EMAIL_DOMAIN);
    writeFileSync(fileURLToPath(new URL('../apps/actions-worker/wrangler.generated.jsonc',import.meta.url)),JSON.stringify(generated,null,2)+'\n');
   }else if(process.argv[2]==='version'){
    if(!process.argv[3])fail('missing reviewed deploy log');
