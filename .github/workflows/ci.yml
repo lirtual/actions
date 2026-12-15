@@ -369,8 +369,7 @@ jobs:
           fi
 
   smoke-windows-prerequisites:
-    # Temporary isolated diagnostic gate for #248; remove before merging.
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.number == 249)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
