@@ -209,10 +209,10 @@ def submit_result():
         except urllib.error.HTTPError as failure:
             code = failure.code
             failure.close()
-            if code not in (500, 502, 503, 504):
+            if not 500 <= code < 600:
                 raise SafeProtocolError("result_http_" + str(code)) from None
         except (OSError, http.client.HTTPException, urllib.error.URLError,
-                json.JSONDecodeError):
+                json.JSONDecodeError, UnicodeDecodeError):
             # The Worker may have committed the receipt before the response was
             # lost. A byte-identical replay is safe under its unique Attempt key.
             pass
