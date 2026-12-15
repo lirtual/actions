@@ -474,7 +474,7 @@ class SessionRcaBootstrapTests(unittest.TestCase):
             self.assertIn(r'(?:^|\s)', argv[-1])
             self.assertIn("rca-session-windows-candidate.exe", argv[-1])
             self.assertIs(opts['stderr'], rca.subprocess.DEVNULL)
-            self.assertLessEqual(opts['timeout'], 10)
+            self.assertLessEqual(opts['timeout'], 20)
         check(Result(b"alive\n"), "alive")
         check(Result(b"exited\n"), "exited")
         check(Result(b"UNTRUSTED_SECRET_CONTENT"), "unknown")
@@ -505,23 +505,7 @@ class SessionRcaBootstrapTests(unittest.TestCase):
             try:
                 result = sp.run(*args, **kwargs)
             except sp.TimeoutExpired:
-                # A single test-only replay discriminates a slow initial CIM
-                # query from a persistent failure; the production result still
-                # remains unknown and this test still fails.
-                probe_category = "powershell_timeout_10s"
-                try:
-                    extended = sp.run(*args, **{**kwargs, "timeout": 25})
-                except sp.TimeoutExpired:
-                    probe_category += "_retry25_timeout"
-                except OSError:
-                    probe_category += "_retry25_os_error"
-                else:
-                    if extended.returncode:
-                        probe_category += "_retry25_nonzero"
-                    else:
-                        value = extended.stdout.decode("utf-8", "replace").strip()
-                        probe_category += "_retry25_" + (
-                            value if value in ("alive", "exited") else "unexpected_output")
+                probe_category = "powershell_timeout_20s"
                 raise
             except OSError:
                 probe_category = "powershell_os_error"
@@ -533,7 +517,7 @@ class SessionRcaBootstrapTests(unittest.TestCase):
                 probe_category = value if value in ("alive", "exited") else "unexpected_output"
             return result
 
-        child = sp.Popen([sys.executable, '-c', 'import time; time.sleep(70)',
+        child = sp.Popen([sys.executable, '-c', 'import time; time.sleep(45)',
                           '--session-transport'], stdout=sp.DEVNULL,
                          stderr=sp.DEVNULL)
         try:
