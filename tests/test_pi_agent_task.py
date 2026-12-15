@@ -276,10 +276,16 @@ class PiAgentWorkflowContractTests(unittest.TestCase):
         self.assertNotIn("actions: write", workflow)
         self.assertNotIn("GITHUB_TOKEN:", workflow)
         self.assertIn("sudo -n -u pi-agent", workflow)
-        self.assertIn("readonly-shell.mjs /opt/pi-agent-readonly", workflow)
-        self.assertIn("/opt/pi-agent-readonly/bin", agent)
-        self.assertIn('shellPath: "/bin/rbash"', agent)
-        self.assertIn("spawnHook:", agent)
+        self.assertIn("operations: createReadOnlyShellOperations(config.workspace)", agent)
+        self.assertIn('import { createReadOnlyShellOperations }', agent)
+        self.assertNotIn('shellPath: "/bin/rbash"', agent)
+        self.assertNotIn("spawnHook:", agent)
+        self.assertNotIn("PI_AGENT_WORKSPACE", agent)
+        self.assertNotIn("readonly-shell.mjs /opt/pi-agent-readonly", workflow)
+
+
+
+
         self.assertIn("env -u PI_AGENT_CACHE_KEY -u PI_AGENT_BOOTSTRAP_AUTH sudo -n -u pi-agent env", workflow)
         self.assertIn("printf '%s" + chr(92) + "0%s'", workflow)
         self.assertNotIn('PI_AGENT_CACHE_KEY="$PI_AGENT_CACHE_KEY" \\', workflow)
@@ -287,9 +293,9 @@ class PiAgentWorkflowContractTests(unittest.TestCase):
         self.assertIn("chmod -R a-w", workflow)
         self.assertIn("await runtime.refresh({ allowNetwork: false })", agent)
         self.assertIn("accessSync(config.workspace, constants.W_OK)", agent)
-        self.assertIn('tools: ["bash"]', agent)
+        self.assertIn('tools: ["read", "grep", "ls", "bash"]', agent)
         self.assertIn("createWorkspaceTools(pi, config.workspace)", agent)
-        self.assertIn("PI_AGENT_WORKSPACE: realpathSync(config.workspace)", agent)
+
         self.assertNotIn('"edit"', agent)
         self.assertNotIn('"write"', agent)
         self.assertIn("runtime.settleCredentialWrites()", agent)

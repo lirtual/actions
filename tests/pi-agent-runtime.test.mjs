@@ -5,12 +5,17 @@ import os from "node:os";
 import path from "node:path";
 import {
   createAgentSession,
+  createBashToolDefinition,
+  createReadToolDefinition,
+  createGrepToolDefinition,
+  createLsToolDefinition,
   createExtensionRuntime,
   ModelRuntime,
   SessionManager,
   SettingsManager
 } from "../.github/agent/node_modules/@earendil-works/pi-coding-agent/dist/index.js";
 import {
+  getSubscriptionAuthWithRecovery,
   isRejectedOAuthCredential,
   isRejectedModelAuthError,
   modelFailureResult,
@@ -18,6 +23,8 @@ import {
   parseBootstrapCredential
 } from "../.github/agent/agent.mjs";
 import { openAuthCache, sealAuthCache } from "../.github/agent/auth-cache.mjs";
+import { createWorkspaceTools } from "../.github/agent/workspace-tools.mjs";
+import { createReadOnlyShellOperations } from "../.github/agent/readonly-shell.mjs";
 
 test("Pi loads subscription OAuth from the in-memory store and creates a high-reasoning read-only session", async () => {
   const provider = "openai-codex";
@@ -72,10 +79,20 @@ test("Pi loads subscription OAuth from the in-memory store and creates a high-re
         cacheWarming: "off",
         defaultProjectTrust: "never"
       }),
-      tools: ["read", "bash", "grep", "find", "ls"]
+      tools: ["read", "grep", "ls", "bash"],
+      customTools: [
+        ...await createWorkspaceTools({
+          createReadToolDefinition, createGrepToolDefinition, createLsToolDefinition
+        }, cwd),
+        createBashToolDefinition(cwd, {
+          operations: createReadOnlyShellOperations(cwd),
+          exposeSessionEnvironment: false
+        })
+      ]
     });
     session = created.session;
     assert.equal(session.thinkingLevel, "high");
+    assert.deepEqual(session.getActiveToolNames().sort(), ["bash", "grep", "ls", "read"]);
 
     await runtime.logout(provider);
     await runtime.settleCredentialWrites();
@@ -245,6 +262,8 @@ test("maps Codex quota exhaustion and rate limiting to actionable structured fai
       resume_condition: "等待速率限制窗口结束后重试"
     }
   );
+  assert.equal(modelFailureResult("HTTP 403 model access denied").reason, "codex_model_unavailable");
+  assert.equal(modelFailureResult("HTTP 403 forbidden").reason, "agent_execution_failed");
   assert.equal(modelFailureResult("network disconnected").reason, "agent_execution_failed");
 });
 
@@ -265,4 +284,104 @@ test("detects explicit OAuth rejection through Pi's nested ModelsError cause", (
     new Error("Credential store read failed"),
     { code: "auth", cause: new Error("permission denied") }
   )), false);
+});
+
+
+test("replaces a service-rejected cached OAuth token once using a changed bootstrap Secret", async () => {
+  const key = Buffer.alloc(32, 0x42);
+  const old = { type: "oauth", access: "old", refresh: "rejected", expires: 1, accountId: "test-account" };
+  const fresh = { ...old, access: "fresh", refresh: "replacement" };
+  const store = new MemoryCredentials(old);
+  const bytes = Buffer.from(JSON.stringify(fresh));
+  const rejected = Object.assign(new Error("OAuth refresh failed"), {
+    code: "oauth", cause: new Error("invalid_grant")
+  });
+  let calls = 0;
+  const getAuth = async () => {
+    calls++;
+    if ((await store.read("openai-codex")).refresh === old.refresh) throw rejected;
+    return { auth: { apiKey: "fresh" } };
+  };
+  const result = await getSubscriptionAuthWithRecovery(getAuth, store, bytes, key, "123456789-4");
+  assert.equal(result.auth.apiKey, "fresh");
+  assert.equal(calls, 2);
+  assert.deepEqual(await store.read("openai-codex"), fresh);
+  assert.ok(bytes.every((byte) => byte === 0));
+  key.fill(0);
+});
+
+test("does not fall back to bootstrap on network uncertainty or unchanged rejected credentials", async () => {
+  const key = Buffer.alloc(32, 0x42);
+  const old = { type: "oauth", access: "old", refresh: "rejected", expires: 1, accountId: "test-account" };
+  const store = new MemoryCredentials(old);
+  const bytes = Buffer.from(JSON.stringify({ ...old, refresh: "replacement" }));
+  let calls = 0;
+  const network = new Error("fetch failed");
+  await assert.rejects(getSubscriptionAuthWithRecovery(async () => {
+    calls++;
+    throw network;
+  }, store, bytes, key, "123456789-5"), (error) => error === network);
+  assert.equal(calls, 1);
+  assert.deepEqual(await store.read("openai-codex"), old);
+  assert.ok(bytes.some((byte) => byte !== 0));
+
+  const rejected = Object.assign(new Error("invalid_grant"), { code: "oauth" });
+  const same = Buffer.from(JSON.stringify(old));
+  await assert.rejects(getSubscriptionAuthWithRecovery(async () => {
+    calls++;
+    throw rejected;
+  }, store, same, key, "123456789-5"), (error) => error === rejected);
+  assert.equal(calls, 2);
+  assert.deepEqual(await store.read("openai-codex"), old);
+  key.fill(0);
+});
+
+test("Pi ModelRuntime recovers from a real invalid_grant refresh path with a rotated bootstrap", async () => {
+  const key = Buffer.alloc(32, 0x42);
+  const old = {
+    type: "oauth", access: "old-access", refresh: "obsolete-refresh",
+    expires: 1, accountId: "test-account"
+  };
+  const fresh = { ...old, access: "new-access", refresh: "updated-refresh" };
+  const store = new MemoryCredentials(old);
+  const bootstrap = Buffer.from(JSON.stringify(fresh));
+  const payload = Buffer.from(JSON.stringify({
+    "https://api.openai.com/auth": { chatgpt_account_id: "test-account" }
+  })).toString("base64");
+  const access = "eyJhbGciOiJub25lIn0." + payload + ".signature";
+  const originalFetch = globalThis.fetch;
+  const observedRefresh = [];
+  let runtime;
+  globalThis.fetch = async (url, init = {}) => {
+    assert.equal(String(url), "https://auth.openai.com/oauth/token");
+    const refresh = new URLSearchParams(init.body).get("refresh_token");
+    observedRefresh.push(refresh);
+    if (refresh === "obsolete-refresh") {
+      return new Response(JSON.stringify({ error: "invalid_grant" }), {
+        status: 400, headers: { "content-type": "application/json" }
+      });
+    }
+    assert.equal(refresh, "updated-refresh");
+    return new Response(JSON.stringify({
+      access_token: access, refresh_token: "rotated-again", expires_in: 3600
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    runtime = await ModelRuntime.create({
+      credentials: store, modelsPath: null, refreshOnCreate: false
+    });
+    await runtime.refresh({ allowNetwork: false });
+    const model = runtime.getModel("openai-codex", "gpt-6.3-astra");
+    const result = await getSubscriptionAuthWithRecovery(
+      () => runtime.getAuth(model), store, bootstrap, key, "123456789-6"
+    );
+    assert.equal(result.auth.apiKey, access);
+    await runtime.settleCredentialWrites();
+    assert.deepEqual(observedRefresh, ["obsolete-refresh", "updated-refresh"]);
+    assert.equal((await store.read("openai-codex")).refresh, "rotated-again");
+    assert.ok(bootstrap.every((byte) => byte === 0));
+  } finally {
+    try { if (runtime) await runtime.settleCredentialWrites(); }
+    finally { globalThis.fetch = originalFetch; key.fill(0); }
+  }
 });
