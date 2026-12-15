@@ -14,7 +14,8 @@ import uuid
 import notion_export as export
 from notion_export import BackupError
 import session_browser_cache as cache
-from github_action import reviewed_runner, task_configuration_values
+from github_action import (SafeProtocolError, fetch_task_configuration, reviewed_runner,
+                           task_configuration_values)
 
 
 def task_root():
@@ -39,6 +40,18 @@ def config():
 
 
 def initialize():
+    receipt("failed", "configuration", "Backup configuration not read")
+
+
+def read_configuration():
+    try:
+        fetch_task_configuration()
+        config()
+        password = task_configuration_values().get("NOTION_BACKUP_PASSWORD")
+        if not isinstance(password, str) or not password:
+            raise BackupError("CONFIGURATION_PASSWORD_MISSING")
+    except SafeProtocolError as error:
+        raise BackupError(str(error).upper()) from None
     receipt("failed", "dependencies", "Backup dependencies not prepared")
 
 
@@ -256,7 +269,8 @@ def main():
     except (KeyError, ValueError):
         raise BackupError("ATTEMPT_INVALID") from None
     command = sys.argv[1]
-    commands = {"initialize": initialize, "prepare": prepare, "restore": restore,
+    commands = {"initialize": initialize, "configuration": read_configuration,
+                "prepare": prepare, "restore": restore,
                 "collect": collect, "publish": publish}
     if command not in commands:
         raise BackupError("COMMAND_INVALID")

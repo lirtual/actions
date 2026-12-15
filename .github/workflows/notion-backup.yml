@@ -56,10 +56,11 @@ jobs:
 
       - name: Read approved Task configuration snapshot
         env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
           DISPATCH_ID: ${{ inputs.dispatch_id }}
           CAPABILITY_ID: ${{ inputs.capability_id }}
           WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
-        run: python3 .github/scripts/github_action.py configuration
+        run: python3 .github/scripts/notion_backup.py configuration
 
       - name: Prepare pinned browser and Koofr client dependencies
         run: |
