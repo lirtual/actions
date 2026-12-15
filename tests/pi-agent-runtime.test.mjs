@@ -13,6 +13,7 @@ import {
 import {
   isRejectedOAuthCredential,
   isRejectedModelAuthError,
+  modelFailureResult,
   MemoryCredentials,
   parseBootstrapCredential
 } from "../.github/agent/agent.mjs";
@@ -221,6 +222,30 @@ test("detects an explicit authentication rejection returned by the model stream"
   assert.equal(isRejectedModelAuthError("HTTP 429 rate limit exceeded"), false);
   assert.equal(isRejectedModelAuthError("HTTP 403 model access denied"), false);
   assert.equal(isRejectedModelAuthError(undefined), false);
+});
+
+test("maps Codex quota exhaustion and rate limiting to actionable structured failures", () => {
+  assert.deepEqual(
+    modelFailureResult('HTTP 429: {"error":{"code":"insufficient_quota"}}'),
+    {
+      status: "failed",
+      stage: "analyze",
+      summary: "Codex 订阅额度不可用，Agent 未完成分析。",
+      reason: "codex_quota_unavailable",
+      resume_condition: "确认 Codex 订阅额度后重试"
+    }
+  );
+  assert.deepEqual(
+    modelFailureResult("HTTP 429 rate limit exceeded"),
+    {
+      status: "failed",
+      stage: "analyze",
+      summary: "Codex 请求受到速率限制，Agent 未完成分析。",
+      reason: "codex_rate_limited",
+      resume_condition: "等待速率限制窗口结束后重试"
+    }
+  );
+  assert.equal(modelFailureResult("network disconnected").reason, "agent_execution_failed");
 });
 
 test("detects explicit OAuth rejection through Pi's nested ModelsError cause", () => {

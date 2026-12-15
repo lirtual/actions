@@ -55,7 +55,7 @@ jobs:
           WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
         run: python3 .github/scripts/github_action.py claim
 
-      - name: Prepare isolated read-only Agent user
+      - name: Prepare isolated Agent user and restricted read-only Bash
         id: sandbox
         continue-on-error: true
         shell: bash
@@ -66,6 +66,8 @@ jobs:
           sudo -n install -d -o runner -g "$agent_group" -m 0750 /tmp/pi-agent-auth
           sudo -n install -d -o runner -g "$agent_group" -m 0770 /tmp/pi-agent-output
           sudo -n install -d -o pi-agent -g "$agent_group" -m 0700 /tmp/pi-agent-home
+          node_bin="$(command -v node)"
+          sudo -n "$node_bin" .github/agent/readonly-shell.mjs /opt/pi-agent-readonly
           echo "agent_uid=$(id -u pi-agent)" >> "$GITHUB_OUTPUT"
 
       - name: Validate task and derive encrypted cache identity
@@ -212,5 +214,6 @@ jobs:
         run: |
           sudo -n pkill -KILL -u pi-agent 2>/dev/null || true
           sudo -n rm -rf /tmp/pi-agent-home /tmp/pi-agent-auth /tmp/pi-agent-output 2>/dev/null || true
+          sudo -n rm -rf /opt/pi-agent-readonly 2>/dev/null || true
           chmod -R u+w "$GITHUB_WORKSPACE" 2>/dev/null || true
           sudo -n userdel pi-agent 2>/dev/null || true

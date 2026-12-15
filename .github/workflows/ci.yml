@@ -32,6 +32,8 @@ jobs:
         run: |
           node --check .github/agent/agent.mjs
           node --check .github/agent/auth-cache.mjs
+          node --check .github/agent/readonly-shell.mjs
+          node --check .github/agent/workspace-tools.mjs
           node --check .github/agent/verify-auth-cache.mjs
       - name: Set up pinned Pi SDK runtime
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -43,6 +45,8 @@ jobs:
         run: |
           node --test tests/pi-agent-auth-cache.test.mjs
           node --test tests/pi-agent-runtime.test.mjs
+          node --test tests/pi-agent-readonly-shell.test.mjs
+          node --test tests/pi-agent-workspace-tools.test.mjs
       - name: Begin optional Ubuntu CLI installation in a separate step
         run: python3 .github/scripts/session_cli_prepare.py start
       - name: Validate GitHub Workflow syntax and expressions

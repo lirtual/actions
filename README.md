@@ -35,7 +35,11 @@ does not print a device code to the public Actions log.
 Later runs restore the latest encrypted OAuth state, including rotated refresh
 tokens. The Agent runs under a separate unprivileged account and the checked-out
 workspace is read-only. Credentials stay in memory while the Agent runs; only
-Pi's read/search and Bash inspection tools are enabled. The Agent's model
+workspace-bound `read`, `grep`, `ls` and `cat` tools and a restricted Bash tool
+are enabled. Paths are resolved before access, including symlinks; shell
+wrappers reject paths outside the checkout. Bash starts as `rbash` with Git
+limited to inspection commands; writes, unlisted executables and external
+network tools are unavailable. The Agent's model
 context and Shell subprocesses receive no GitHub token, OIDC token, bootstrap
 credential or cache key. The isolated runtime receives the cache key and
 bootstrap credential through a one-time stdin pipe, then clears the input
@@ -439,6 +443,9 @@ Tunnel failure diagnostics use the same safe categories in production and CI.
 
 Task and Session workflows use `github_action.py` for signed Claim;
 Tasks that publish a structured receipt also use it for Result.
+Result submission retries only transient transport/5xx failures with the exact
+same signed receipt. The Worker acknowledges identical Attempt replays and
+rejects conflicts; exhausted retries remain unconfirmed and never replay the Task.
 `session_action.py` owns Session start, Ready, Tunnel and bounded hold.
 The shared module has no Session runtime dependency. The independent
 `verify-action.yml` still tests the signed protocol without a checkout.
