@@ -505,7 +505,23 @@ class SessionRcaBootstrapTests(unittest.TestCase):
             try:
                 result = sp.run(*args, **kwargs)
             except sp.TimeoutExpired:
-                probe_category = "powershell_timeout"
+                # A single test-only replay discriminates a slow initial CIM
+                # query from a persistent failure; the production result still
+                # remains unknown and this test still fails.
+                probe_category = "powershell_timeout_10s"
+                try:
+                    extended = sp.run(*args, **{**kwargs, "timeout": 25})
+                except sp.TimeoutExpired:
+                    probe_category += "_retry25_timeout"
+                except OSError:
+                    probe_category += "_retry25_os_error"
+                else:
+                    if extended.returncode:
+                        probe_category += "_retry25_nonzero"
+                    else:
+                        value = extended.stdout.decode("utf-8", "replace").strip()
+                        probe_category += "_retry25_" + (
+                            value if value in ("alive", "exited") else "unexpected_output")
                 raise
             except OSError:
                 probe_category = "powershell_os_error"
@@ -517,7 +533,7 @@ class SessionRcaBootstrapTests(unittest.TestCase):
                 probe_category = value if value in ("alive", "exited") else "unexpected_output"
             return result
 
-        child = sp.Popen([sys.executable, '-c', 'import time; time.sleep(20)',
+        child = sp.Popen([sys.executable, '-c', 'import time; time.sleep(70)',
                           '--session-transport'], stdout=sp.DEVNULL,
                          stderr=sp.DEVNULL)
         try:
