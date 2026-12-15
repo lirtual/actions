@@ -14,7 +14,7 @@ import uuid
 import notion_export as export
 from notion_export import BackupError
 import session_browser_cache as cache
-from github_action import reviewed_runner
+from github_action import reviewed_runner, task_configuration_values
 
 
 def task_root():
@@ -35,7 +35,7 @@ def receipt(status, stage, summary, **extra):
 
 
 def config():
-    return export.configuration(os.environ["NOTION_BACKUP_CONFIG"])
+    return export.configuration(task_configuration_values()["NOTION_BACKUP_CONFIG"])
 
 
 def initialize():
@@ -203,7 +203,7 @@ def publish():
     root = task_root()
     cfg = config()
     receipt("failed", "encrypt", "Archive encryption not completed")
-    target = encrypt(root, os.environ.pop("NOTION_BACKUP_PASSWORD", ""))
+    target = encrypt(root, task_configuration_values()["NOTION_BACKUP_PASSWORD"])
     receipt("failed", "publish_prepare", "Backup destination not prepared")
     content = os.environ.pop("RCLONE_CONFIG_CONTENT", "")
     binary, _ = session_rclone.paths()

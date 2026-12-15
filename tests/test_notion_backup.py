@@ -276,10 +276,11 @@ class RetentionTests(unittest.TestCase):
             self.store.upload = upload
             self.store.download_verified = readback
             env = {"RUNNER_TEMP": tmp, "GITHUB_RUN_ID": "9",
-                   "GITHUB_RUN_ATTEMPT": "1", "NOTION_BACKUP_PASSWORD": "fixture",
+                   "GITHUB_RUN_ATTEMPT": "1",
                    "RCLONE_CONFIG_CONTENT": "fixture"}
             with patch.dict("os.environ", env), patch.object(backup, "task_root", return_value=root), \
                  patch.object(backup, "config", return_value={"destination": DEST}), \
+                 patch.object(backup, "task_configuration_values", return_value={"NOTION_BACKUP_PASSWORD": "fixture"}), \
                  patch.object(backup, "encrypt", return_value=cipher), \
                  patch("artifact_upload.RcloneArtifactStore", return_value=self.store):
                 with self.assertRaisesRegex(export.BackupError, "RETENTION_HISTORY_INVALID"):
