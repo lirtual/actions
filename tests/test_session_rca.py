@@ -495,43 +495,18 @@ class SessionRcaBootstrapTests(unittest.TestCase):
         import subprocess as sp
         import sys
         import time
-
-        # Only report a fixed diagnostic category. Never print the CIM query,
-        # process command lines, PIDs, environment, or arbitrary PowerShell output.
-        probe_category = "not_invoked"
-
-        def classified_run(*args, **kwargs):
-            nonlocal probe_category
-            try:
-                result = sp.run(*args, **kwargs)
-            except sp.TimeoutExpired:
-                probe_category = "powershell_timeout_20s"
-                raise
-            except OSError:
-                probe_category = "powershell_os_error"
-                raise
-            if result.returncode:
-                probe_category = "powershell_nonzero"
-            else:
-                value = result.stdout.decode("utf-8", "replace").strip()
-                probe_category = value if value in ("alive", "exited") else "unexpected_output"
-            return result
-
+        # Keep the synthetic child alive beyond the bounded CIM query window.
         child = sp.Popen([sys.executable, '-c', 'import time; time.sleep(45)',
                           '--session-transport'], stdout=sp.DEVNULL,
                          stderr=sp.DEVNULL)
         try:
-            observed = rca.observe_windows_transport(
-                os.getpid(), sys.executable, run=classified_run,
-                delay=lambda _: time.sleep(1))
-            self.assertEqual(observed, "alive",
-                             "synthetic Windows probe category=" + probe_category)
+            self.assertEqual(rca.observe_windows_transport(
+                os.getpid(), sys.executable, delay=lambda _: time.sleep(1)), 'alive')
         finally:
             child.kill()
             child.wait(timeout=5)
         self.assertEqual(rca.observe_windows_transport(
-            os.getpid(), sys.executable, run=classified_run,
-            delay=lambda _: None), 'exited')
+            os.getpid(), sys.executable, delay=lambda _: None), 'exited')
 
     def test_child_stage_reader_only_reports_allowlisted_values(self):
         with tempfile.TemporaryDirectory() as root:
