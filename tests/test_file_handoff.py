@@ -80,6 +80,48 @@ class FileHandoffTests(unittest.TestCase):
                 self.assertEqual((downloaded / name).read_bytes(), payload)
                 self.assertEqual(json.loads(self.report.read_text())["status"], "succeeded")
 
+    def test_reference_and_success_are_atomic_and_survive_interruption(self):
+        payload = b"fixture"
+        name = "screenshot.png"
+        (self.root / name).write_bytes(payload)
+        ref = handoff.reference("files/" + ATTEMPT + "/" + name,
+                                len(payload), hashlib.sha256(payload).hexdigest())
+        client = Mock()
+        client.put.return_value = ref
+        report.produced(None, [name])
+        writes = []
+        write = report._write
+        def capture(path, value):
+            writes.append(dict(value))
+            return write(path, value)
+        with patch.object(report, "_write", side_effect=capture):
+            handoff.produce("web-screenshot", self.root, client, ATTEMPT)
+        successes = [value for value in writes if value["status"] == "succeeded"]
+        self.assertEqual(len(successes), 1)
+        self.assertEqual({key: successes[0][key] for key in ref}, ref)
+        report.interrupted(None, "complete")
+        actual = json.loads(self.report.read_text())
+        self.assertEqual({key: actual[key] for key in ref}, ref)
+        self.assertEqual(actual["status"], "succeeded")
+
+    def test_receipt_write_failure_is_unknown_after_successful_put(self):
+        name = "screenshot.png"
+        (self.root / name).write_bytes(b"fixture")
+        ref = handoff.reference("files/" + ATTEMPT + "/" + name, 7,
+                                hashlib.sha256(b"fixture").hexdigest())
+        client = Mock()
+        client.put.return_value = ref
+        report.produced(None, [name])
+        with patch.object(report, "record_upload", side_effect=OSError):
+            with self.assertRaisesRegex(handoff.HandoffError, "R2_OUTCOME_UNKNOWN"):
+                handoff.produce("web-screenshot", self.root, client, ATTEMPT)
+        client.put.assert_called_once()
+        report.fail(None, "upload", "R2_OUTCOME_UNKNOWN", unknown=True)
+        value = json.loads(self.report.read_text())
+        self.assertEqual(value["status"], "unknown")
+        self.assertEqual(value["reason"], "R2_OUTCOME_UNKNOWN")
+        self.assertNotIn("file_key", value)
+
     def test_missing_denied_conflict_and_timeout_are_not_replayed(self):
         for code, expected in [("NoSuchKey", "FILE_MISSING_OR_EXPIRED"), ("403", "FILE_ACCESS_DENIED"),
                                ("PreconditionFailed", "FILE_CONFLICT"), ("Other", "R2_READ_UNAVAILABLE")]:

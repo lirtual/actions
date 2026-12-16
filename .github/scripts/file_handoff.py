@@ -128,12 +128,12 @@ def produce(kind, root, client, attempt):
         raise HandoffError("ARTIFACT_UNVERIFIED")
     report.begin_upload(None, name, 0)
     ref = client.put(root / name, attempt)
-    report.record_upload(None, name, "verified", 0)
-    report.complete()
-    path = report._path()
-    result = report._read(path)
-    result.update(ref)
-    report._write(path, result)
+    try:
+        report.record_upload(None, name, "verified", 0, file_reference=ref)
+    except (OSError, ValueError):
+        # The PUT may already have completed; missing durable reference is
+        # not a definite failure and must not cause a new producer attempt.
+        raise HandoffError("R2_OUTCOME_UNKNOWN") from None
     return ref
 
 
@@ -184,7 +184,7 @@ def main():
             code = "FILE_TASK_FAILED"
         unknown = code in {"R2_OUTCOME_UNKNOWN", "REMOTE_UNKNOWN", "REMOTE_UNVERIFIED"}
         report.fail(None, "upload" if mode == "produce" or report.has_current_file() else "prepare",
-                    "REMOTE_UNKNOWN" if unknown else code, unknown=unknown)
+                    code, unknown=unknown)
         print("FILE_HANDOFF_FAILED:" + code, file=sys.stderr)
         return 2
 
