@@ -13,7 +13,7 @@ import github_action as action
 
 class TaskConfigurationTests(unittest.TestCase):
     def test_snapshot_is_private_and_not_replaced(self):
-        values = {"CONFIG": "line 1\nline 2", "API_KEY": "fixture", "PASSWORD": "fixture"}
+        values = {"CONFIG": "line 1\nline 2", "API_KEY": "fixture", "PASSWORD": "fixture", "EMPTY_VARIABLE": ""}
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"RUNNER_TEMP": temp}), patch.object(action, "configuration", return_value=("attempt", "aud", "https://example.invalid/github/action/claim")), patch.object(action, "github_token", return_value="fixture-jwt"), patch.object(action.OPENER, "open") as transport:
             response = MagicMock(status=200)
             response.read.return_value = json.dumps({"result": "configuration", "values": values}).encode()
@@ -36,7 +36,7 @@ class TaskConfigurationTests(unittest.TestCase):
             with self.assertRaisesRegex(action.SafeProtocolError, "snapshot_unavailable"):
                 action.task_configuration_values()
             response = MagicMock(status=200)
-            for values in ({"PASSWORD": 123}, {"lowercase": "fixture"}, {"PASSWORD": ""}, {}, {"A" * 81: "fixture"}):
+            for values in ({"PASSWORD": 123}, {"lowercase": "fixture"}, {}, {"A" * 81: "fixture"}):
                 with self.subTest(values=tuple(values)):
                     response.read.return_value = json.dumps({"result": "configuration", "values": values}).encode()
                     transport.return_value.__enter__.return_value = response
