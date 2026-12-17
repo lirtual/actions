@@ -255,7 +255,7 @@ class PiAgentWorkflowContractTests(unittest.TestCase):
         self.assertIn("contents: read", workflow)
         self.assertIn("id-token: write", workflow)
         self.assertIn("queue: max", workflow)
-        self.assertEqual(workflow.count("PI_AGENT_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY }}"), 3)
+        self.assertEqual(workflow.count("PI_AGENT_CACHE_KEY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}"), 3)
         self.assertNotIn("SESSION_BROWSER_CACHE_KEY", workflow)
         self.assertIn("PI_AGENT_BOOTSTRAP_AUTH", workflow)
         self.assertIn("PI_AUTH_JSON", workflow)
