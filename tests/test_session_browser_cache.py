@@ -365,7 +365,7 @@ fs.writeFileSync(destination, Buffer.concat([
         for name, count in (("ubuntu.yml", 3), ("notion-backup.yml", 2)):
             workflow = (workflows / name).read_text()
             self.assertEqual(workflow.count("SESSION_CACHE_KEY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}"), count)
-            self.assertNotIn("SESSION_BROWSER_CACHE_KEY", workflow)
+            self.assertNotIn("SESSION_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY }}", workflow)
         workflow = (workflows / "ubuntu.yml").read_text()
         self.assertLess(workflow.index("${{ steps.browser_cache.outputs.prefix }}"),
                         workflow.index("${{ steps.browser_cache.outputs.legacy_prefix }}"))
