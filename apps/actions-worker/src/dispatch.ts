@@ -1,5 +1,5 @@
 import {ACTION_MANIFEST as BARK_MANIFEST,getContract as pinnedContract,
- sendNotification,type Invocation} from './bark.ts';
+ BARK_EXECUTION_CLOSURE,sendNotification,type Invocation} from './bark.ts';
 import {EMAIL_MANIFEST,sendEmail,type EmailEnv} from './email.ts';
 
 export type Env=EmailEnv;
@@ -17,11 +17,12 @@ export function createActionDispatcher(env:Env){
  return {
   async listActions(){return Object.keys(ACTION_CATALOG).map(action_id=>({action_id}));},
   async getContract(action_id:string,contract_digest?:string){
-   const manifest=ACTION_CATALOG[registered(action_id)];
+   const action=registered(action_id);
+   const manifest=ACTION_CATALOG[action];
    const identity=await pinnedContract(env,manifest);
    if(contract_digest!==undefined&&contract_digest!==identity.contract_digest)
     throw Error('unknown_contract');
-   return {...identity,manifest};
+   return {...identity,manifest,...(action==='bark.send'?{execution_closure:BARK_EXECUTION_CLOSURE}:{})};
   },
   async execute(action_id:string,invocation:unknown){
    const action=registered(action_id);

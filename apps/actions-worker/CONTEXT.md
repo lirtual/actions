@@ -10,6 +10,10 @@ Bark remains a fixed-destination encrypted notification Action. Its private RPC 
 
 The existing manually dispatched protected release workflow owns production upgrade/recovery. Explicit Owner authorization, compatibility checks, in-flight/Unknown safety and independent live readback still apply. A merged change or passing CI is not proof of production state. See the current source and the remaining [compatibility decision](../../docs/adr/0003-compatible-action-contracts.md); dated evidence is retained in GitHub Issues and Git history.
 
+## Private Bark execution closure
+
+The trusted Service Binding contract advertises optional `execution_closure: synchronous-v1` outside the reviewed manifest. A Consumer that sees this capability for the exact live deployment may pass a private `execution_context` containing the Run and Step identities. The Provider returns a matching closure only after invocation validation, the bounded synchronous upstream call and local response handling finish. Closure confirms Provider execution has ended, not that Bark accepted the request or a device received it. A downstream Unknown remains Unknown. Missing, malformed or unmatched closure is not proof of completion. Legacy calls and Email do not produce closure. This adds no public input, result, receipt endpoint, persisted provider state, or replay permission.
+
 ## Email deployment configuration
 
 Set the non-secret Repository Variable EMAIL_DOMAIN in lirtual/actions to the approved receiving domain. The protected release generates both EMAIL_SENDER and the native EMAIL binding restriction as actions@notify.<domain>; no Worker variable or Secret needs manual duplication. The notify subdomain must have Email Sending enabled first. Missing or invalid configuration blocks new production deployments before upload. The checked-in Wrangler config is a template, not a direct production deployment entry. Exact rollback checks the retained reviewed target's own bindings rather than today's Repository Variable; the existing compatibility and freeze/drain approvals remain required. Offline checks use a non-real test domain.

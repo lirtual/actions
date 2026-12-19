@@ -129,3 +129,29 @@ test('flat reviewed JSON and historical notification envelope preserve the same 
   {...metadata,...notification,body:'changed'},{...metadata,notification,body:'changed'}])
   assert.equal((await sendNotification(env,input,async()=>{throw Error('unexpected_send');})).status,'rejected');
 });
+
+test('private synchronous closure follows exactly one settled dispatch and binds reviewed invocation',async()=>{
+ const env={CF_VERSION_METADATA:{id:'11111111-1111-4111-8111-111111111111'},
+  BARK_DEVICE_KEY:'12345678901234567890',BARK_ENCRYPTION_KEY:'12345678901234567890123456789012'};
+ const notification={body:'fixture'};
+ const metadata={...await getContract(env),invocation_id:'c4fb8b5e-0202-42fd-9df9-ff06e9f7ab6c',input_digest:await digest(notification)};
+ const context={run_id:'11111111-1111-4111-8111-111111111111',step_id:'notify_bark'};
+ let calls=0;
+ const dispatch=async()=>{calls++;throw new Error('simulated downstream timeout');};
+ assert.deepEqual(await sendNotification(env,{...notification,...metadata,execution_context:context},dispatch),{
+  status:'unknown',input_digest:metadata.input_digest,
+  execution_closure:{...metadata,...context,kind:'synchronous-v1'},
+ });
+ assert.equal(calls,1);
+ assert.deepEqual(await sendNotification(env,{...notification,...metadata,execution_context:context,deployment_id:'wrong'},dispatch),{
+  status:'rejected',input_digest:metadata.input_digest,
+ });
+ assert.deepEqual(await sendNotification(env,{...notification,...metadata,execution_context:{...context,extra:true}},dispatch),{
+  status:'rejected',input_digest:metadata.input_digest,
+ });
+ assert.equal(calls,1);
+ assert.deepEqual(await sendNotification(env,{...notification,...metadata},dispatch),{
+  status:'unknown',input_digest:metadata.input_digest,
+ });
+ assert.equal(calls,2);
+});

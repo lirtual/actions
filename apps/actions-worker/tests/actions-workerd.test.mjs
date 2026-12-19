@@ -48,6 +48,8 @@ test('one real workerd Service Binding exposes only retained Actions and zero re
   for(const action of list){
    const current=await(await get('?contract=1&action='+action)).json();
    assert.equal(current.deployment_id,version);
+   assert.equal(current.execution_closure,action==='bark.send'?'synchronous-v1':undefined);
+   assert.equal(Object.hasOwn(current.manifest,'execution_closure'),false);
    assert.match(current.contract_digest,/^[a-f0-9]{64}$/);
    assert.deepEqual(await(await get('?contract=1&action='+action+'&digest='+current.contract_digest)).json(),current);
    assert.equal((await get('?contract=1&action='+action+'&digest='+('0'.repeat(64)))).status,403);
@@ -79,6 +81,7 @@ test('real workerd binding accepts flat Bark input and the historical envelope w
   const result=await env.ACTIONS.execute('bark.send',{
    invocation_id:'${requestId}',deployment_id:contract.deployment_id,
    contract_digest:contract.contract_digest,input_digest:digest,
+   ...(new URL(request.url).searchParams.has('closure')?{execution_context:{run_id:'${requestId}',step_id:'notify_bark'}}:{}),
    ...(new URL(request.url).searchParams.has('legacy')?{notification}:notification)});
   return Response.json(result);
  }};`;
@@ -92,6 +95,14 @@ test('real workerd binding accepts flat Bark input and the historical envelope w
   const legacy=await(await client.fetch('https://caller.example/?legacy=1')).json();
   assert.deepEqual(legacy,reply);
   assert.equal(external(),2);
+  assert.equal(Object.hasOwn(reply,'execution_closure'),false);
+  const negotiated=await(await client.fetch('https://caller.example/?closure=1')).json();
+  assert.deepEqual(negotiated,{...reply,execution_closure:{
+   kind:'synchronous-v1',run_id:requestId,step_id:'notify_bark',invocation_id:requestId,
+   deployment_id:version,contract_digest:'54d3b59d7c0cd3835d85074979280cbf279b1ddadac6222d8c50efe1e2b37510',
+   input_digest:reply.input_digest,
+  }});
+  assert.equal(external(),3);
  }finally{await mf.dispose();}
 });
 

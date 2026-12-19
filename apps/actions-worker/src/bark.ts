@@ -101,9 +101,21 @@ export async function encryptedRequest(env:Env,input:Record<string,unknown>){
  if(bytes(body)>4000)throw new BarkError('encrypted_request_too_large');
  return body;
 }
+export const BARK_EXECUTION_CLOSURE='synchronous-v1' as const;
+
+type ExecutionContext={run_id:string;step_id:string};
+function executionContext(input:unknown):ExecutionContext{
+ if(!input||typeof input!=='object'||Array.isArray(input))throw new BarkError('invalid_invocation');
+ const {run_id,step_id}=input as Partial<ExecutionContext>;
+ if(Object.keys(input).length!==2||typeof run_id!=='string'||!uuid.test(run_id)||
+    typeof step_id!=='string'||!step_id.trim()||step_id.length>256)
+  throw new BarkError('invalid_invocation');
+ return {run_id,step_id};
+}
 export async function sendNotification(env:Env,input:Invocation,dispatch:typeof fetch=fetch,
  manifest:unknown=ACTION_MANIFEST){
  let body:string;
+ let context:ExecutionContext|undefined;
  try{
   if(!uuid.test(input?.invocation_id??'')||!hex64.test(input?.input_digest??''))
    throw new BarkError('invalid_invocation');
@@ -113,7 +125,8 @@ export async function sendNotification(env:Env,input:Invocation,dispatch:typeof 
   // The public Manifest describes the flat business input. Accept the old
   // envelope solely for already deployed consumers and rollback; both shapes
   // enter the same validation, digest and encrypted transport path.
-  const {invocation_id:_,deployment_id:__,contract_digest:___,input_digest:____,...business}=input;
+  const {invocation_id:_,deployment_id:__,contract_digest:___,input_digest:____,execution_context,...business}=input;
+  if(Object.hasOwn(input,'execution_context'))context=executionContext(execution_context);
   const wrapped=Object.hasOwn(business,'notification');
   if(wrapped&&Object.keys(business).length!==1)throw new BarkError('invalid_invocation');
   const notification=validateNotification(wrapped?business.notification:business);
@@ -124,21 +137,26 @@ export async function sendNotification(env:Env,input:Invocation,dispatch:typeof 
    input_digest:typeof input?.input_digest==='string'?input.input_digest:''};
   throw error;
  }
+ const finish=(status:'accepted'|'rejected'|'unknown')=>({
+  status,input_digest:input.input_digest,
+  ...(context?{execution_closure:{kind:BARK_EXECUTION_CLOSURE,...context,
+   invocation_id:input.invocation_id,deployment_id:input.deployment_id,
+   input_digest:input.input_digest,contract_digest:input.contract_digest}}:{}),
+ });
  let response:Response;
  try{response=await dispatch('https://api.day.app/push',{method:'POST',redirect:'manual',
   headers:{'content-type':'application/json; charset=utf-8'},body,
   signal:AbortSignal.timeout(8000)});}
- catch{return {status:'unknown' as const,input_digest:input.input_digest};}
- if(response.status>=300&&response.status<400)return {status:'unknown' as const,input_digest:input.input_digest};
- if(response.status>=400&&response.status<500)return {status:'rejected' as const,input_digest:input.input_digest};
- if(!response.ok)return {status:'unknown' as const,input_digest:input.input_digest};
+ catch{return finish('unknown');}
+ if(response.status>=300&&response.status<400)return finish('unknown');
+ if(response.status>=400&&response.status<500)return finish('rejected');
+ if(!response.ok)return finish('unknown');
  let result:unknown;
  try{const text=await response.text();
-  if(bytes(text)>2048)return {status:'unknown' as const,input_digest:input.input_digest};
+  if(bytes(text)>2048)return finish('unknown');
   result=JSON.parse(text);}
- catch{return {status:'unknown' as const,input_digest:input.input_digest};}
+ catch{return finish('unknown');}
  const code=(result as {code?:unknown})?.code;
- return {status:code===200?'accepted' as const:
-  typeof code==='number'&&code>=400&&code<500?'rejected' as const:'unknown' as const,
-  input_digest:input.input_digest};
+ return finish(code===200?'accepted':
+  typeof code==='number'&&code>=400&&code<500?'rejected':'unknown');
 }
