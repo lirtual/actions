@@ -1,5 +1,5 @@
 {
-  "bark.send": {
+  "bark.send_notification": {
     "body": "Contract cross-check"
   },
   "email.send": {
