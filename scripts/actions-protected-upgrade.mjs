@@ -105,7 +105,9 @@ export function verifyReviewedProviderVersion(v,expected,expectedSender){
    if(b.type!==REQUIRED_BINDINGS.get(b.name))fail('Bark secret/metadata binding drift');
   }else if((b.name==='EMAIL'&&b.type==='send_email')||(b.name==='EMAIL_SENDER'&&b.type==='plain_text')){
    // Exact sender restriction checked below.
-  }else if(!RETAINED_PLAINTEXT.has(b.name)||b.type!=='plain_text')
+  }else if(b.name==='OWNER_EMAIL'&&expectedSender!==undefined)
+   fail('retired OWNER_EMAIL binding remains');
+  else if(!RETAINED_PLAINTEXT.has(b.name)||b.type!=='plain_text')
    fail('unreviewed historical Provider binding');
  }
  if([...REQUIRED_BINDINGS.keys()].some(k=>!seen.has(k)))

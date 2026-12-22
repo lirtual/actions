@@ -78,6 +78,8 @@ export function verifyActionsPreflight({activeVersions,settings,secrets},expecte
  if(b.filter(x=>x.name==='CF_VERSION_METADATA'&&x.type==='version_metadata').length!==1||
     b.some(x=>x.type==='service'||x.name==='MCP_ACCESS_TOKEN'))
   fail('unexpected binding/identity');
+ if(expectedSender!==undefined&&b.some(x=>x.name==='OWNER_EMAIL'))
+  fail('retired OWNER_EMAIL binding remains');
  emailBindingSender(b,expectedSender);
  return v[0].version_id;
 }
