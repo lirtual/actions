@@ -74,6 +74,7 @@ test('new live Provider requires exact Email sender while legacy preflight remai
  const email={name:'EMAIL',type:'send_email',allowed_sender_addresses:['actions@notify.example.invalid']};
  const sender={name:'EMAIL_SENDER',type:'plain_text',text:email.allowed_sender_addresses[0]};
  const inspect=b=>verifyActionsPreflight({activeVersions:deployments,settings:{bindings:b},secrets},sender.text);
+ assert.throws(()=>inspect([...bindings,email,sender,{name:'OWNER_EMAIL',type:'plain_text'}]),/retired OWNER_EMAIL/);
  assert.throws(()=>inspect(bindings),/blocked/);
  assert.equal(inspect([...bindings,email,sender]),version);
  assert.throws(()=>inspect([...bindings,email]),/blocked/);

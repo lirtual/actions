@@ -210,7 +210,9 @@ test('retained pre-Email version remains recoverable and new versions require ex
  const sender={name:'EMAIL_SENDER',type:'plain_text',text:email.allowed_sender_addresses[0]};
  assert.equal(verifyReviewedProviderVersion(version(provider),provider),true);
  assert.throws(()=>verifyReviewedProviderVersion(version(provider),provider,sender.text),/blocked/);
- assert.equal(verifyReviewedProviderVersion({...version(provider),bindings:[...versionBindings,email,sender]},provider,sender.text),true);
+ const currentBindings=versionBindings.filter(b=>b.name!=='OWNER_EMAIL');
+ assert.equal(verifyReviewedProviderVersion({...version(provider),bindings:[...currentBindings,email,sender]},provider,sender.text),true);
+ assert.throws(()=>verifyReviewedProviderVersion({...version(provider),bindings:[...currentBindings,email,sender,{name:'OWNER_EMAIL',type:'plain_text'}]},provider,sender.text),/retired OWNER_EMAIL/);
  for(const broken of [{...email,allowed_sender_addresses:[]},{...email,allowed_sender_addresses:['other@example.invalid']},{...email,allowed_destination_addresses:['fixture@example.invalid']},{...email,type:'plain_text'}]){
   assert.throws(()=>verifyReviewedProviderVersion({...version(provider),bindings:[...versionBindings,broken]},provider),/blocked/);
  }
@@ -252,7 +254,7 @@ test('postflight validates the configured sender in both live settings and the i
  const versionPath=root+'/workers/workers/cloudflare-actions/versions/'+target;
  for(const domain of ['example.invalid','second.test']){
   const text='actions@notify.'+domain;
-  const b=[...versionBindings,{name:'EMAIL',type:'send_email',allowed_sender_addresses:[text]},
+  const b=[...versionBindings.filter(x=>x.name!=='OWNER_EMAIL'),{name:'EMAIL',type:'send_email',allowed_sender_addresses:[text]},
    {name:'EMAIL_SENDER',type:'plain_text',text}];
   const changes={[settingsPath]:{success:true,result:{bindings:b}},
    [versionPath]:{success:true,result:{...version(target),bindings:b}}};
@@ -260,7 +262,7 @@ test('postflight validates the configured sender in both live settings and the i
   assert.equal(await readOnlyMaintenancePreflight({...compatible,EMAIL_DOMAIN:domain},f.fetcher,target,'after'),target);
   await assert.rejects(()=>readOnlyMaintenancePreflight({...compatible,EMAIL_DOMAIN:'wrong.test'},f.fetcher,target,'after'),/sender mismatch/);
   const drift=fixture({operation:'compatible-upgrade',live:target,changes:{
-   ...changes,[versionPath]:{success:true,result:version(target)}
+   ...changes,[versionPath]:{success:true,result:{...version(target),bindings:versionBindings.filter(x=>x.name!=='OWNER_EMAIL')}}
   }});
   await assert.rejects(()=>readOnlyMaintenancePreflight({...compatible,EMAIL_DOMAIN:domain},drift.fetcher,target,'after'),/sender mismatch/);
  }
