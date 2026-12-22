@@ -218,10 +218,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
                         else:
                             self.assertNotIn("${{ secrets.", text[join:ready])
                     self.assertIn("start-tunnel.sh", text[join:ready])
-                    if name in ("openlist", "code-server", "chrome"):
-                        self.assertNotIn("vars.OWNER_EMAIL", text[join:ready])
-                    else:
-                        self.assertIn("vars.OWNER_EMAIL", text[join:ready])
+                    self.assertNotIn("vars.OWNER_EMAIL", text)
                     self.assertNotIn("actions/upload-artifact@", text)
                     self.assertNotIn("sudo tailscale set --ssh\\n", text[join:ready])
                     self.assertNotIn("secrets.OPENLIST_ADMIN_PASSWORD", text)
