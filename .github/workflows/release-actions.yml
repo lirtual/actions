@@ -118,7 +118,7 @@ jobs:
             fi
           else
             node scripts/actions-release-guard.mjs generate
-            if ! (cd apps/actions-worker && pnpm exec wrangler deploy --config wrangler.generated.jsonc --keep-vars) >"$log_file" 2>&1; then
+            if ! (cd apps/actions-worker && pnpm exec wrangler deploy --config wrangler.generated.jsonc) >"$log_file" 2>&1; then
               echo 'Provider upgrade outcome unknown; independently read back, never retry blindly' >&2
               exit 1
             fi

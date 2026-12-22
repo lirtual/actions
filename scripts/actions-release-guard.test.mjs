@@ -1,13 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {generateActionsConfig,verifyActionsSource,verifyActionsPreflight,inspectActionsDeployment,REQUIRED_KEYS} from './actions-release-guard.mjs';
+import {generateActionsConfig,verifyActionsSource,verifyActionsPreflight,inspectActionsDeployment,readLiveBindings,REQUIRED_KEYS} from './actions-release-guard.mjs';
 const cfg=JSON.parse(readFileSync(new URL('../apps/actions-worker/wrangler.jsonc',import.meta.url)));
 const version='33333333-3333-4333-8333-333333333333';
 const deployments={deployments:[{versions:[{version_id:version,percentage:100}]}]};
 const bindings=[{name:'CF_VERSION_METADATA',type:'version_metadata'},
  ...REQUIRED_KEYS.map(name=>({name,type:'secret_text'}))];
 const secrets=REQUIRED_KEYS.map(name=>({name}));
+const liveVariables=[
+ {name:'ACCESS_AUD',type:'plain_text',text:'audience-id'},
+ {name:'ACCESS_TEAM_DOMAIN',type:'plain_text',text:'team.example'},
+ {name:'ADMIN_HOST',type:'plain_text',text:'admin.example'}
+];
 test('Private Provider source excludes Weixin Owner configs and future services',()=>{
  assert.equal(verifyActionsSource(cfg),true);
  assert.deepEqual(REQUIRED_KEYS,['BARK_DEVICE_KEY','BARK_ENCRYPTION_KEY']);
@@ -79,9 +84,9 @@ test('new live Provider requires exact Email sender while legacy preflight remai
 
 test('generate one native binding and runtime sender from each approved domain',()=>{
  for(const domain of ['example.invalid','other.test']){
-  const generated=generateActionsConfig(cfg,domain);
+  const generated=generateActionsConfig(cfg,domain,[...liveVariables,{name:'OWNER_EMAIL',type:'plain_text',text:'old@example.invalid'}]);
   const sender='actions@notify.'+domain;
-  assert.deepEqual(generated.vars,{EMAIL_SENDER:sender});
+  assert.deepEqual(generated.vars,{ACCESS_AUD:'audience-id',ACCESS_TEAM_DOMAIN:'team.example',ADMIN_HOST:'admin.example',EMAIL_SENDER:sender});
   assert.deepEqual(generated.send_email,[{name:'EMAIL',allowed_sender_addresses:[sender]}]);
   assert.equal(verifyActionsPreflight({activeVersions:deployments,settings:{bindings:[
    ...bindings,{...generated.send_email[0],type:'send_email'},{name:'EMAIL_SENDER',type:'plain_text',text:sender}
@@ -89,4 +94,22 @@ test('generate one native binding and runtime sender from each approved domain',
  }
  for(const domain of [undefined,'','https://example.invalid','example.invalid.','a@b.invalid','a..invalid','-a.invalid','example.invalid:443',' x.invalid','UPPER.invalid','127.0.0.1','example.invalid\n'])
   assert.throws(()=>generateActionsConfig(cfg,domain),/EMAIL_DOMAIN/);
+});
+
+test('generated deployment preserves every live plaintext variable except OWNER_EMAIL',()=>{
+ const generated=generateActionsConfig(cfg,'example.invalid',[...bindings,...liveVariables,{name:'EMAIL',type:'send_email'},{name:'EMAIL_SENDER',type:'plain_text',text:'old'},{name:'OWNER_EMAIL',type:'plain_text',text:'legacy'}]);
+ assert.deepEqual(generated.vars,{ACCESS_AUD:'audience-id',ACCESS_TEAM_DOMAIN:'team.example',ADMIN_HOST:'admin.example',EMAIL_SENDER:'actions@notify.example.invalid'});
+ assert.throws(()=>generateActionsConfig(cfg,'example.invalid',undefined),/live Worker variables unavailable/);
+ assert.throws(()=>generateActionsConfig(cfg,'example.invalid',[...liveVariables,{name:'OWNER_EMAIL',type:'secret_text'}]),/retired Worker variable type drift/);
+ assert.throws(()=>generateActionsConfig(cfg,'example.invalid',[...liveVariables,{name:'BROKEN',type:'plain_text'}]),/live Worker variable inventory invalid/);
+ assert.deepEqual(generateActionsConfig(cfg,'example.invalid',[...liveVariables,{name:'NEW_RUNTIME_FLAG',type:'plain_text',text:'enabled'},{name:'OWNER_EMAIL',type:'plain_text',text:'legacy'}]).vars,{ACCESS_AUD:'audience-id',ACCESS_TEAM_DOMAIN:'team.example',ADMIN_HOST:'admin.example',NEW_RUNTIME_FLAG:'enabled',EMAIL_SENDER:'actions@notify.example.invalid'});
+});
+test('live binding fetch reads only Worker settings and returns metadata for config generation',async()=>{
+ let seen;
+ const fake=async(url,init)=>{seen={url,init};return {ok:true,json:async()=>({success:true,result:{bindings:[...liveVariables,{name:'OWNER_EMAIL',type:'plain_text',text:'legacy'}]}})}};
+ const result=await readLiveBindings({CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'fake'},fake);
+ assert.equal(seen.init.method,undefined);
+ assert.equal(seen.init.redirect,'manual');
+ assert.equal(result.some(x=>x.name==='OWNER_EMAIL'),true);
+ await assert.rejects(()=>readLiveBindings({},fake),/blocked/);
 });

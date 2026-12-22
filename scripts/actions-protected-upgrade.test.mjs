@@ -195,7 +195,7 @@ test('protected owner-only main workflow preserves exact versions, one publisher
   'inputs.maintenance_approved == true','inputs.compatibility_reviewed == true',
   'inputs.maintenance_quiesced == true',"inputs.maintenance_operation == 'rollback'",
   'actions-protected-upgrade.mjs preflight','actions-protected-upgrade.mjs postflight',
-  'wrangler deploy --config wrangler.generated.jsonc --keep-vars','wrangler versions deploy',
+  'wrangler deploy --config wrangler.generated.jsonc','wrangler versions deploy',
   'cancel-in-progress: false','group: cloudflare-actions-production',
   'ACTIONS_ROLLBACK_TARGET_VERSION','ACTIONS_EXPECTED_CONSUMER_VERSION'])
   assert.ok(y.includes(s),s);

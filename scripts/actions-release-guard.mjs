@@ -10,6 +10,7 @@ export function parsePublishedVersion(log){
  return found[0];
 }
 export const REQUIRED_KEYS=Object.freeze(['BARK_DEVICE_KEY','BARK_ENCRYPTION_KEY']);
+export const RETIRED_VARIABLES=Object.freeze(['OWNER_EMAIL']);
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const fail=why=>{throw Error('Actions release blocked: '+why);};
 // Legacy reviewed versions may have a native sender restriction without the
@@ -38,11 +39,33 @@ export function verifyActionsSource(c){
   fail('reviewed private Provider source/config not proven');
  return true;
 }
-export function generateActionsConfig(c,domain){
+export function generateActionsConfig(c,domain,liveBindings){
  verifyActionsSource(c);
  const sender=senderForDomain(domain);
- return {...c,vars:{EMAIL_SENDER:sender},
-  send_email:[{name:'EMAIL',allowed_sender_addresses:[sender]}]};
+ if(!Array.isArray(liveBindings))fail('live Worker variables unavailable');
+ const vars={};
+ for(const b of liveBindings){
+  if(RETIRED_VARIABLES.includes(b?.name)){
+   if(b.type!=='plain_text')fail('retired Worker variable type drift');
+   continue;
+  }
+  if(b?.type!=='plain_text')continue;
+  if(typeof b.name!=='string'||typeof b.text!=='string'||Object.hasOwn(vars,b.name))
+   fail('live Worker variable inventory invalid');
+  vars[b.name]=b.text;
+ }
+ vars.EMAIL_SENDER=sender;
+ return {...c,vars,send_email:[{name:'EMAIL',allowed_sender_addresses:[sender]}]};
+}
+export async function readLiveBindings(env,fetcher=fetch){
+ if(!/^[a-f0-9]{32}$/i.test(env.CLOUDFLARE_ACCOUNT_ID??'')||!env.CLOUDFLARE_API_TOKEN)
+  fail('authenticated live binding read required');
+ const url='https://api.cloudflare.com/client/v4/accounts/'+env.CLOUDFLARE_ACCOUNT_ID+'/workers/scripts/cloudflare-actions/settings';
+ const res=await fetcher(url,{redirect:'manual',headers:{Authorization:'Bearer '+env.CLOUDFLARE_API_TOKEN,Accept:'application/json'},signal:AbortSignal.timeout(15000)});
+ if(!res.ok)fail('live Worker binding read unavailable');
+ const body=await res.json();
+ if(body?.success!==true||!Array.isArray(body.result?.bindings))fail('live Worker binding response invalid');
+ return body.result.bindings;
 }
 export function verifyActionsPreflight({activeVersions,settings,secrets},expectedSender){
  const v=activeVersions?.deployments?.[0]?.versions,b=settings?.bindings;
@@ -86,7 +109,7 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.u
    new URL('../apps/actions-worker/wrangler.jsonc',import.meta.url)),'utf8'));
   verifyActionsSource(c);
   if(process.argv[2]==='generate'){
-   const generated=generateActionsConfig(c,process.argv[3]??process.env.EMAIL_DOMAIN);
+   const generated=generateActionsConfig(c,process.argv[3]??process.env.EMAIL_DOMAIN,process.argv[4]==='--dry-run'?[]:await readLiveBindings(process.env));
    writeFileSync(fileURLToPath(new URL('../apps/actions-worker/wrangler.generated.jsonc',import.meta.url)),JSON.stringify(generated,null,2)+'\n');
   }else if(process.argv[2]==='version'){
    if(!process.argv[3])fail('missing reviewed deploy log');
