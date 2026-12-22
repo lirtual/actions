@@ -10,6 +10,7 @@ const WF='a4a477cd-6339-478c-ab7c-f7d87bb0d772';
 const OPERATIONS=new Set(['upgrade','compatible-upgrade','rollback']);
 const REQUIRED_BINDINGS=new Map([['BARK_DEVICE_KEY','secret_text'],
  ['BARK_ENCRYPTION_KEY','secret_text'],['CF_VERSION_METADATA','version_metadata']]);
+// OWNER_EMAIL is retained only to recognize historical rollback versions; it is not an active runtime consumer.
 const RETAINED_PLAINTEXT=new Set(['ACCESS_AUD','ACCESS_TEAM_DOMAIN','ADMIN_HOST','OWNER_EMAIL']);
 export const NATIVE_STATES=Object.freeze(['queued','running','paused','waiting','waitingForPause','rollingBack']);
 const fail=x=>{throw Error('Actions maintenance blocked: '+x);};
