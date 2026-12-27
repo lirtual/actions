@@ -78,6 +78,13 @@ def _image_name(markdown_directory, raw):
     return candidate, path.as_posix()
 
 
+def reserved_windows_name(name):
+    """ZIP root member names must be extractable on Windows as well as POSIX."""
+    stem = name.split(".", 1)[0].rstrip(" ").upper()
+    return (stem in {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+            or re.fullmatch(r"(?:COM|LPT)[1-9¹²³]", stem) is not None)
+
+
 def create_package(markdown_file, source_url, title, output_zip, *, expected_images=None,
                    markdown_name="document.md"):
     """Create a stable `archive.zip` containing one Markdown and used images.
@@ -88,7 +95,7 @@ def create_package(markdown_file, source_url, title, output_zip, *, expected_ima
     if (not isinstance(markdown_name, str) or not markdown_name.endswith(".md")
             or len(markdown_name.encode("utf-8")) > 240
             or re.search(r'[<>:"/\\|?*\x00-\x1f]', markdown_name)
-            or markdown_name in {".md", "..md"}):
+            or markdown_name in {".md", "..md"} or reserved_windows_name(markdown_name)):
         raise PackageError("DOCUMENT_NAME_INVALID")
     source_url = _source_url(source_url)
     title = _title(title)

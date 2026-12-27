@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
-from markdown_package import IMAGE, create_package
+from markdown_package import IMAGE, create_package, reserved_windows_name
 from feishu_export.assets import AssetSink, sniff_image_mime
 from feishu_export.client_vars import evaluate_client_vars, media_download_urls
 from feishu_export.convert.adapter import build_block_tree
@@ -175,6 +175,8 @@ def _download_images(page, host, obj_token, image_items, sink, *, deadline=None)
 
 def _archive_markdown_name(title):
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", title).strip(" .")
+    if reserved_windows_name(name):
+        name = "_" + name
     while len((name + ".md").encode("utf-8")) > 240:
         name = name[:-1]
     return (name or "document") + ".md"

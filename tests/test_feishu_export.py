@@ -193,6 +193,18 @@ class FeishuExportTests(unittest.TestCase):
                         self.assertIn("Recovered root body", body)
                         self.assertIn("Recovered nested body", body)
 
+    def test_archive_title_sanitizes_windows_device_names(self):
+        for title in ("CON", "NUL", "COM1", "LPT9.txt", "cOn.txt", "COM¹"):
+            with self.subTest(title=title):
+                data = _data()
+                data["title"] = title
+                target = self.root / ("fixture-" + title)
+                with patch.object(exporter, "extract_page_palette", return_value={}):
+                    result = exporter.export_document(FakePage(data),
+                        "https://tenant.feishu.cn/docx/abcdefgh1234", target, title_markdown=True)
+                with zipfile.ZipFile(result["package"]["path"]) as package:
+                    self.assertIn("_" + title + ".md", package.namelist())
+
     def test_archive_title_and_acknowledged_placeholder(self):
         data = _data()
         data["title"] = "课程 / Demo"
