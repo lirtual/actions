@@ -120,3 +120,28 @@ test('real private RPC forwards near-limit UTF-8 structured Email to local nativ
   assert.ok(result.message_id.trim());
  }finally{await mf.dispose();}
 });
+
+test('real private RPC discovers configured agent and accepts one synthetic native message',async()=>{
+ const config=JSON.parse(readFileSync(new URL('../wrangler.generated.jsonc',import.meta.url),'utf8'));
+ const caller=`export default {async fetch(request,env){
+  const input=await request.json(),contract=await env.ACTIONS.getContract('agent.send');
+  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(input)));
+  const input_digest=Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('');
+  const catalogue=await env.ACTIONS.listActions();
+  const result=await env.ACTIONS.execute('agent.send',{...input,invocation_id:'${requestId}',deployment_id:contract.deployment_id,contract_digest:contract.contract_digest,input_digest});
+  return Response.json({result,catalogue,manifest:contract.manifest});
+ }};`;
+ const mf=new Miniflare(convertV4MiniflareOptions({port:0,workers:[
+  {name:'cloudflare-actions',modules:true,script,compatibilityDate,
+   email:{send_email:config.send_email},bindings:{...config.vars,CF_VERSION_METADATA:{id:version}}},
+  {name:'caller',modules:true,compatibilityDate,serviceBindings:{ACTIONS:{name:'cloudflare-actions',entrypoint:'ActionsEntrypoint'}},script:caller},
+ ]}));
+ try{
+  const response=await(await(await mf.getWorker('caller')).fetch('https://caller.example/',{
+   method:'POST',body:JSON.stringify({message:'合成消息\n第二行'})})).json();
+  assert.ok(response.catalogue.some(x=>x.action_id==='agent.send'));
+  assert.equal(response.result.status,'accepted');
+  assert.ok(response.result.message_id.trim());
+  assert.equal(JSON.stringify(response.manifest).includes(config.vars.AGENT_EMAIL_TO),false);
+ }finally{await mf.dispose();}
+});

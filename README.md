@@ -155,7 +155,7 @@ start a new backup.
 ### Cloudflare Action Provider
 
 The existing `cloudflare-actions` Worker exposes the reviewed `bark.send` and
-`email.send` Actions through its private `ACTIONS` Service Binding. Its manifests, handlers,
+`email.send` and configured `agent.send` Actions through its private `ACTIONS` Service Binding. Its manifests, handlers,
 Wrangler configuration and compatibility notes live under `apps/actions-worker/`.
 
 Run the Provider's offline checks from the repository root:

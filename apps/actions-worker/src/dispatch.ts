@@ -1,11 +1,13 @@
 import {ACTION_MANIFEST as BARK_MANIFEST,getContract as pinnedContract,
  sendNotification,type Invocation} from './bark.ts';
-import {EMAIL_MANIFEST,sendEmail,type EmailEnv} from './email.ts';
+import {EMAIL_MANIFEST,AGENT_MANIFEST,agentManifest,sendEmail,sendAgent,type EmailEnv} from './email.ts';
+import {isAgentEmailRecipient} from './email-config.ts';
 
 export type Env=EmailEnv;
 export const ACTION_CATALOG=Object.freeze({
  'bark.send':BARK_MANIFEST,
  'email.send':EMAIL_MANIFEST,
+ 'agent.send':AGENT_MANIFEST,
 });
 type ActionId=keyof typeof ACTION_CATALOG;
 function registered(action:string):ActionId{
@@ -15,9 +17,10 @@ function registered(action:string):ActionId{
 
 export function createActionDispatcher(env:Env){
  return {
-  async listActions(){return Object.keys(ACTION_CATALOG).map(action_id=>({action_id}));},
+  async listActions(){return Object.keys(ACTION_CATALOG).filter(id=>id!=='agent.send'||isAgentEmailRecipient(env.AGENT_EMAIL_TO)).map(action_id=>({action_id}));},
   async getContract(action_id:string,contract_digest?:string){
-   const manifest=ACTION_CATALOG[registered(action_id)];
+   const action=registered(action_id);
+   const manifest=action==='agent.send'?await agentManifest(env):ACTION_CATALOG[action];
    const identity=await pinnedContract(env,manifest);
    if(contract_digest!==undefined&&contract_digest!==identity.contract_digest)
     throw Error('unknown_contract');
@@ -28,6 +31,7 @@ export function createActionDispatcher(env:Env){
    if(!invocation||typeof invocation!=='object'||Array.isArray(invocation))
     throw Error('invalid_invocation');
    if(action==='email.send')return sendEmail(env,invocation);
+   if(action==='agent.send')return sendAgent(env,invocation);
    return sendNotification(env,invocation as Invocation,undefined,ACTION_CATALOG[action]);
   },
   async getReceipt(action_id:string,_query:unknown){

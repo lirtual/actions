@@ -9,7 +9,7 @@ const reviewed=['bark.send','email.send'];
 test('private catalog exposes only the two retained exact contracts',async()=>{
  const dispatcher=actions();
  assert.deepEqual((await dispatcher.listActions()).map(x=>x.action_id),reviewed);
- assert.deepEqual(Object.keys(ACTION_CATALOG),reviewed);
+ assert.deepEqual(Object.keys(ACTION_CATALOG),[...reviewed,'agent.send']);
  const pins={
   'bark.send':'54d3b59d7c0cd3835d85074979280cbf279b1ddadac6222d8c50efe1e2b37510',
   'email.send':'38c74e3e58c6c96d7b01274c2d01a990ad9ad3bb1baf76188100250b496dbf4f',

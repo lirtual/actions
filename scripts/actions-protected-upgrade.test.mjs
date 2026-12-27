@@ -9,7 +9,7 @@ const provider='33333333-3333-4333-8333-333333333333';
 const consumer='55555555-5555-4555-8555-555555555555';
 const target='44444444-4444-4444-8444-444444444444';
 const WF='a4a477cd-6339-478c-ab7c-f7d87bb0d772';
-const env={EMAIL_DOMAIN:'example.invalid',ACTIONS_MAINTENANCE_OPERATION:'upgrade',ACTIONS_MAINTENANCE_APPROVED:'true',
+const env={EMAIL_DOMAIN:'example.invalid',AGENT_EMAIL_TO:'fixture@example.invalid',ACTIONS_MAINTENANCE_OPERATION:'upgrade',ACTIONS_MAINTENANCE_APPROVED:'true',
  ACTIONS_MAINTENANCE_QUIESCED:'true',ACTIONS_COMPATIBILITY_REVIEWED:'false',
  ACTIONS_EXPECTED_PROVIDER_VERSION:provider,ACTIONS_EXPECTED_CONSUMER_VERSION:consumer,
  ACTIONS_ROLLBACK_TARGET_VERSION:'',CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'fake'};
@@ -244,6 +244,8 @@ test('new release requires a domain; reviewed rollback uses the historical sende
  const invalid=fixture();
  await assert.rejects(()=>readOnlyMaintenancePreflight({...env,EMAIL_DOMAIN:''},invalid.fetcher),/EMAIL_DOMAIN/);
  assert.equal(invalid.calls.length,0);
+ await assert.rejects(()=>readOnlyMaintenancePreflight({...env,AGENT_EMAIL_TO:''},invalid.fetcher),/AGENT_EMAIL_TO/);
+ assert.equal(invalid.calls.length,0);
  const drift=fixture({operation:'rollback',live:target,changes});
  await assert.rejects(()=>readOnlyMaintenancePreflight(rollback,drift.fetcher,target,'after'),/differs/);
 });
@@ -255,7 +257,7 @@ test('postflight validates the configured sender in both live settings and the i
  for(const domain of ['example.invalid','second.test']){
   const text='actions@notify.'+domain;
   const b=[...versionBindings.filter(x=>x.name!=='OWNER_EMAIL'),{name:'EMAIL',type:'send_email',allowed_sender_addresses:[text]},
-   {name:'EMAIL_SENDER',type:'plain_text',text}];
+   {name:'EMAIL_SENDER',type:'plain_text',text},{name:'AGENT_EMAIL_TO',type:'plain_text',text:env.AGENT_EMAIL_TO}];
   const changes={[settingsPath]:{success:true,result:{bindings:b}},
    [versionPath]:{success:true,result:{...version(target),bindings:b}}};
   const f=fixture({operation:'compatible-upgrade',live:target,changes});
@@ -274,4 +276,24 @@ test('protected maintenance checks both exact Consumer topologies for upgrade, c
    const {fetcher}=fixture({operation,consumerBindings});
    assert.equal(await readOnlyMaintenancePreflight(e,fetcher),provider);
   }
+});
+
+test('postflight pins new recipient and rollback validates retained recipient independent of current secret',async()=>{
+ const root='/client/v4/accounts/'+env.CLOUDFLARE_ACCOUNT_ID;
+ const settingsPath=root+'/workers/scripts/cloudflare-actions/settings';
+ const versionPath=root+'/workers/workers/cloudflare-actions/versions/'+target;
+ const sender='actions@notify.example.invalid';
+ const recipient={name:'AGENT_EMAIL_TO',type:'plain_text',text:'fixture@example.invalid'};
+ const b=[...versionBindings.filter(x=>x.name!=='OWNER_EMAIL'),{name:'EMAIL',type:'send_email',allowed_sender_addresses:[sender]},
+  {name:'EMAIL_SENDER',type:'plain_text',text:sender},recipient];
+ const changes={[settingsPath]:{success:true,result:{bindings:b}},
+  [versionPath]:{success:true,result:{...version(target),bindings:b}}};
+ const f=fixture({operation:'compatible-upgrade',live:target,changes});
+ assert.equal(await readOnlyMaintenancePreflight(compatible,f.fetcher,target,'after'),target);
+ await assert.rejects(()=>readOnlyMaintenancePreflight({...compatible,AGENT_EMAIL_TO:'other@example.invalid'},f.fetcher,target,'after'),/recipient/);
+ const drift=fixture({operation:'compatible-upgrade',live:target,changes:{...changes,
+  [versionPath]:{success:true,result:{...version(target),bindings:b.filter(x=>x.name!=='AGENT_EMAIL_TO')}}}});
+ await assert.rejects(()=>readOnlyMaintenancePreflight(compatible,drift.fetcher,target,'after'),/recipient/);
+ const historical=fixture({operation:'rollback',live:target,changes});
+ assert.equal(await readOnlyMaintenancePreflight({...rollback,AGENT_EMAIL_TO:undefined},historical.fetcher,target,'after'),target);
 });

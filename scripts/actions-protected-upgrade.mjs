@@ -1,9 +1,9 @@
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {inspectActionsDeployment,verifyActionsSource,emailBindingSender} from './actions-release-guard.mjs';
+import {inspectActionsDeployment,verifyActionsSource,emailBindingSender,agentBindingRecipient} from './actions-release-guard.mjs';
 
-import {senderForDomain} from '../apps/actions-worker/src/email-config.ts';
+import {senderForDomain,agentEmailRecipient} from '../apps/actions-worker/src/email-config.ts';
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const WF='a4a477cd-6339-478c-ab7c-f7d87bb0d772';
@@ -94,7 +94,7 @@ export function verifyNativeEmpty(s,r){
 
 // Only previously deployed, retained reviewed private Provider versions may be rollback
 // candidates. No arbitrary old Weixin script or binding may be resurrected.
-export function verifyReviewedProviderVersion(v,expected,expectedSender){
+export function verifyReviewedProviderVersion(v,expected,expectedSender,expectedRecipient){
  if(v?.id!==expected||v.main_module!=='index.js'||!Array.isArray(v.bindings))
   fail('rollback version identity or module unavailable');
  const seen=new Set();
@@ -103,7 +103,7 @@ export function verifyReviewedProviderVersion(v,expected,expectedSender){
   seen.add(b.name);
   if(REQUIRED_BINDINGS.has(b.name)){
    if(b.type!==REQUIRED_BINDINGS.get(b.name))fail('Bark secret/metadata binding drift');
-  }else if((b.name==='EMAIL'&&b.type==='send_email')||(b.name==='EMAIL_SENDER'&&b.type==='plain_text')){
+  }else if((b.name==='EMAIL'&&b.type==='send_email')||(b.name==='EMAIL_SENDER'&&b.type==='plain_text')||(b.name==='AGENT_EMAIL_TO'&&b.type==='plain_text')){
    // Exact sender restriction checked below.
   }else if(b.name==='OWNER_EMAIL'&&expectedSender!==undefined)
    fail('retired OWNER_EMAIL binding remains');
@@ -113,6 +113,7 @@ export function verifyReviewedProviderVersion(v,expected,expectedSender){
  if([...REQUIRED_BINDINGS.keys()].some(k=>!seen.has(k)))
   fail('Bark required binding absent');
  emailBindingSender(v.bindings,expectedSender);
+ agentBindingRecipient(v.bindings,expectedRecipient);
  return true;
 }
 
@@ -141,8 +142,10 @@ export async function readOnlyMaintenancePreflight(
  const a=verifyMaintenanceSelection(e);
  if(!UUID.test(liveProvider))fail('invalid Provider readback version');
  const configuredSender=a.operation==='rollback'?undefined:senderForDomain(e.EMAIL_DOMAIN);
+ const configuredRecipient=a.operation==='rollback'?undefined:agentEmailRecipient(e.AGENT_EMAIL_TO);
  const expectedSender=phase==='after'?configuredSender:undefined;
- const actual=await inspectActionsDeployment(e,liveProvider,fetcher,expectedSender);
+ const expectedRecipient=phase==='after'?configuredRecipient:undefined;
+ const actual=await inspectActionsDeployment(e,liveProvider,fetcher,expectedSender,expectedRecipient);
  const root='https://api.cloudflare.com/client/v4/accounts/'+e.CLOUDFLARE_ACCOUNT_ID;
  const headers={Authorization:'Bearer '+e.CLOUDFLARE_API_TOKEN,Accept:'application/json'};
  const read=async(p,sql,raw=false)=>{
@@ -171,9 +174,10 @@ export async function readOnlyMaintenancePreflight(
  }
  const getVersion=id=>read('/workers/workers/cloudflare-actions/versions/'+id);
  const liveVersion=await getVersion(liveProvider);
- verifyReviewedProviderVersion(liveVersion,liveProvider,expectedSender);
+ verifyReviewedProviderVersion(liveVersion,liveProvider,expectedSender,expectedRecipient);
  if(actual.emailSender!==emailBindingSender(liveVersion.bindings,expectedSender)||
-    actual.hasSenderVariable!==liveVersion.bindings.some(b=>b.name==='EMAIL_SENDER'))
+    actual.hasSenderVariable!==liveVersion.bindings.some(b=>b.name==='EMAIL_SENDER')||
+    actual.agentRecipient!==agentBindingRecipient(liveVersion.bindings,expectedRecipient))
   fail('live sender differs from retained Provider version');
  if(phase==='before'&&a.operation==='rollback'){
   const deployed=await read('/workers/scripts/cloudflare-actions/deployments?per_page=2');

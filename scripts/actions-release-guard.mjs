@@ -1,7 +1,7 @@
 import {readFileSync,writeFileSync} from 'node:fs';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
-import {senderForDomain,isEmailSender} from '../apps/actions-worker/src/email-config.ts';
+import {senderForDomain,isEmailSender,agentEmailRecipient,isAgentEmailRecipient} from '../apps/actions-worker/src/email-config.ts';
 export function parsePublishedVersion(log){
  const found=[...String(log).matchAll(/(?:^|\n)(?:Current )?Version ID:\s*([0-9a-f-]{36})/gi)]
    .map(m=>m[1]);
@@ -28,6 +28,17 @@ export function emailBindingSender(bindings,expectedSender){
   fail('native Email binding or runtime sender mismatch');
  return sender;
 }
+// Old retained versions may predate the Agent Action. An upgrade must prove
+// its fixed recipient exactly; rollback checks the retained binding itself.
+export function agentBindingRecipient(bindings,expectedRecipient){
+ const recipients=bindings.filter(b=>b?.name==='AGENT_EMAIL_TO');
+ if(!recipients.length&&expectedRecipient===undefined)return undefined;
+ if(recipients.length!==1||recipients[0].type!=='plain_text'||
+    !isAgentEmailRecipient(recipients[0].text)||
+    expectedRecipient!==undefined&&recipients[0].text!==expectedRecipient)
+  fail('Agent recipient binding mismatch');
+ return recipients[0].text;
+}
 export function verifyActionsSource(c){
  if(c?.name!=='cloudflare-actions'||c.main!=='src/index.ts'||
    c.workers_dev!==false||c.preview_urls!==false||
@@ -39,9 +50,10 @@ export function verifyActionsSource(c){
   fail('reviewed private Provider source/config not proven');
  return true;
 }
-export function generateActionsConfig(c,domain,liveBindings){
+export function generateActionsConfig(c,domain,liveBindings,agentRecipient){
  verifyActionsSource(c);
  const sender=senderForDomain(domain);
+ const recipient=agentEmailRecipient(agentRecipient);
  if(!Array.isArray(liveBindings))fail('live Worker variables unavailable');
  const vars={};
  for(const b of liveBindings){
@@ -49,12 +61,14 @@ export function generateActionsConfig(c,domain,liveBindings){
    if(b.type!=='plain_text')fail('retired Worker variable type drift');
    continue;
   }
+  if(b?.name==='AGENT_EMAIL_TO'&&b.type!=='plain_text')fail('Agent recipient binding type drift');
   if(b?.type!=='plain_text')continue;
   if(typeof b.name!=='string'||typeof b.text!=='string'||Object.hasOwn(vars,b.name))
    fail('live Worker variable inventory invalid');
   vars[b.name]=b.text;
  }
  vars.EMAIL_SENDER=sender;
+ vars.AGENT_EMAIL_TO=recipient;
  return {...c,vars,send_email:[{name:'EMAIL',allowed_sender_addresses:[sender]}]};
 }
 export async function readLiveBindings(env,fetcher=fetch){
@@ -67,7 +81,7 @@ export async function readLiveBindings(env,fetcher=fetch){
  if(body?.success!==true||!Array.isArray(body.result?.bindings))fail('live Worker binding response invalid');
  return body.result.bindings;
 }
-export function verifyActionsPreflight({activeVersions,settings,secrets},expectedSender){
+export function verifyActionsPreflight({activeVersions,settings,secrets},expectedSender,expectedRecipient){
  const v=activeVersions?.deployments?.[0]?.versions,b=settings?.bindings;
  if(!Array.isArray(v)||v.length!==1||v[0].percentage!==100||
    !UUID.test(v[0].version_id??'')||!Array.isArray(b)||!Array.isArray(secrets))
@@ -81,9 +95,10 @@ export function verifyActionsPreflight({activeVersions,settings,secrets},expecte
  if(expectedSender!==undefined&&b.some(x=>x.name==='OWNER_EMAIL'))
   fail('retired OWNER_EMAIL binding remains');
  emailBindingSender(b,expectedSender);
+ agentBindingRecipient(b,expectedRecipient);
  return v[0].version_id;
 }
-export async function inspectActionsDeployment(env,expected,fetcher=fetch,expectedSender){
+export async function inspectActionsDeployment(env,expected,fetcher=fetch,expectedSender,expectedRecipient){
  if(!/^[a-f0-9]{32}$/i.test(env.CLOUDFLARE_ACCOUNT_ID??'')||
     !env.CLOUDFLARE_API_TOKEN||!UUID.test(expected??''))
   fail('authenticated exact-version readback required');
@@ -100,10 +115,11 @@ export async function inspectActionsDeployment(env,expected,fetcher=fetch,expect
  };
  const [activeVersions,settings,secrets]=await Promise.all([
   get('/deployments?per_page=1'),get('/settings'),get('/secrets')]);
- const actual=verifyActionsPreflight({activeVersions,settings,secrets},expectedSender);
+ const actual=verifyActionsPreflight({activeVersions,settings,secrets},expectedSender,expectedRecipient);
  if(actual.toLowerCase()!==expected.toLowerCase())fail('active version drift');
  return {version:actual,emailSender:emailBindingSender(settings.bindings,expectedSender),
-  hasSenderVariable:settings.bindings.some(b=>b.name==='EMAIL_SENDER')};
+  hasSenderVariable:settings.bindings.some(b=>b.name==='EMAIL_SENDER'),
+  agentRecipient:agentBindingRecipient(settings.bindings,expectedRecipient)};
 }
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
  (async()=>{
@@ -111,13 +127,13 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.u
    new URL('../apps/actions-worker/wrangler.jsonc',import.meta.url)),'utf8'));
   verifyActionsSource(c);
   if(process.argv[2]==='generate'){
-   const generated=generateActionsConfig(c,process.argv[3]??process.env.EMAIL_DOMAIN,process.argv[4]==='--dry-run'?[]:await readLiveBindings(process.env));
+   const generated=generateActionsConfig(c,process.argv[3]??process.env.EMAIL_DOMAIN,process.argv[4]==='--dry-run'?[]:await readLiveBindings(process.env),process.argv[4]==='--dry-run'?'fixture@example.invalid':process.env.AGENT_EMAIL_TO);
    writeFileSync(fileURLToPath(new URL('../apps/actions-worker/wrangler.generated.jsonc',import.meta.url)),JSON.stringify(generated,null,2)+'\n');
   }else if(process.argv[2]==='version'){
    if(!process.argv[3])fail('missing reviewed deploy log');
    console.log(parsePublishedVersion(readFileSync(resolve(process.argv[3]),'utf8')));
   }else if(process.argv[2]==='readback')
-   console.log('Reviewed Provider '+(await inspectActionsDeployment(process.env,process.env.EXPECTED_VERSION_ID,fetch,process.env.ACTIONS_MAINTENANCE_OPERATION==='rollback'?undefined:senderForDomain(process.env.EMAIL_DOMAIN))).version);
+   console.log('Reviewed Provider '+(await inspectActionsDeployment(process.env,process.env.EXPECTED_VERSION_ID,fetch,process.env.ACTIONS_MAINTENANCE_OPERATION==='rollback'?undefined:senderForDomain(process.env.EMAIL_DOMAIN),process.env.ACTIONS_MAINTENANCE_OPERATION==='rollback'?undefined:agentEmailRecipient(process.env.AGENT_EMAIL_TO))).version);
   else if(!process.argv[2]||process.argv[2]==='source')
    console.log('Private Provider source reviewed; no production change');
   else fail('unsupported mode');
