@@ -38,6 +38,15 @@ class MarkdownPackageTests(unittest.TestCase):
             self.assertIsNone(archive.testzip())
         self.assertEqual(3, result["files"])
 
+    def test_package_rejects_windows_device_member_names(self):
+        for index, name in enumerate(("CON.md", "nul.md", "COM1.md", "LPT9.txt.md", "COM¹.md", "CONIN$.md")):
+            with self.subTest(name=name):
+                output = self.root / f"reserved-{index}.zip"
+                with self.assertRaisesRegex(PackageError, "DOCUMENT_NAME_INVALID"):
+                    create_package(self.markdown, "https://example.org/doc/1",
+                                   "Synthetic course", output, markdown_name=name)
+                self.assertFalse(output.exists())
+
     def test_package_is_deterministic(self):
         second = self.root / "second.zip"
         create_package(self.markdown, "https://example.org/doc/1", "Synthetic course",

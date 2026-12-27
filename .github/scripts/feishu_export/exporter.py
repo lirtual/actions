@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
-from markdown_package import IMAGE, create_package
+from markdown_package import IMAGE, create_package, reserved_windows_name
 from feishu_export.assets import AssetSink, sniff_image_mime
 from feishu_export.client_vars import evaluate_client_vars, media_download_urls
 from feishu_export.convert.adapter import build_block_tree
@@ -173,7 +173,17 @@ def _download_images(page, host, obj_token, image_items, sink, *, deadline=None)
     return markdown_replacements
 
 
-def export_document(page, source_url, output_dir, *, zip_path=None, deadline=None):
+def _archive_markdown_name(title):
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", title).strip(" .")
+    if reserved_windows_name(name):
+        name = "_" + name
+    while len((name + ".md").encode("utf-8")) > 240:
+        name = name[:-1]
+    return (name or "document") + ".md"
+
+
+def export_document(page, source_url, output_dir, *, zip_path=None, deadline=None,
+                    title_markdown=False, allow_add_on_placeholder=False):
     """Use an existing managed page to export one native Feishu doc/Wiki.
 
     `page` must belong to the caller's existing browser session. The function
@@ -216,7 +226,9 @@ def export_document(page, source_url, output_dir, *, zip_path=None, deadline=Non
     if not title or not rendered.get("markdown", "").strip():
         raise FeishuExportError("DOCUMENT_UNVERIFIED")
 
-    if rendered.get("unsupportedBlocks"):
+    unsupported = rendered.get("unsupportedBlocks") or []
+    if unsupported and (not allow_add_on_placeholder or
+                        any(block.get("type") != "add_ons" for block in unsupported)):
         raise FeishuExportError("DOCUMENT_UNSUPPORTED")
 
     sink = AssetSink(output_dir)
@@ -244,7 +256,8 @@ def export_document(page, source_url, output_dir, *, zip_path=None, deadline=Non
     try:
         bounded_timeout_ms(deadline, 1)
         artifact = create_package(document, _canonical_metadata_url(source_url), title, package,
-                                  expected_images=_saved_images(output_dir))
+                                  expected_images=_saved_images(output_dir),
+                                  markdown_name=_archive_markdown_name(title) if title_markdown else "document.md")
     except FeishuExportError:
         raise
     except Exception:

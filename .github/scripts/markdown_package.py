@@ -78,12 +78,25 @@ def _image_name(markdown_directory, raw):
     return candidate, path.as_posix()
 
 
-def create_package(markdown_file, source_url, title, output_zip, *, expected_images=None):
+def reserved_windows_name(name):
+    """ZIP root member names must be extractable on Windows as well as POSIX."""
+    stem = name.split(".", 1)[0].rstrip(" ").upper()
+    return (stem in {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+            or re.fullmatch(r"(?:COM|LPT)[1-9¹²³]", stem) is not None)
+
+
+def create_package(markdown_file, source_url, title, output_zip, *, expected_images=None,
+                   markdown_name="document.md"):
     """Create a stable `archive.zip` containing one Markdown and used images.
 
-    Image paths remain relative to `document.md`; unreferenced files and old
+    Image paths remain relative to the root Markdown member; unreferenced files and old
     HTML/PDF/rendered screenshot artifacts are not copied into the package.
     """
+    if (not isinstance(markdown_name, str) or not markdown_name.endswith(".md")
+            or len(markdown_name.encode("utf-8")) > 240
+            or re.search(r'[<>:"/\\|?*\x00-\x1f]', markdown_name)
+            or markdown_name in {".md", "..md"} or reserved_windows_name(markdown_name)):
+        raise PackageError("DOCUMENT_NAME_INVALID")
     source_url = _source_url(source_url)
     title = _title(title)
     markdown_file = Path(markdown_file)
@@ -103,7 +116,7 @@ def create_package(markdown_file, source_url, title, output_zip, *, expected_ima
         raw = match.group(1) or match.group(2) or ""
         file, name = _image_name(markdown_file.parent, raw)
         folded = name.casefold()
-        if folded in {"document.md", "structure/meta.json"}:
+        if folded in {markdown_name.casefold(), "structure/meta.json"}:
             raise PackageError("IMAGE_REFERENCE_INVALID")
         prior = next((asset for asset in assets if asset.casefold() == folded), None)
         if prior is not None and prior != name:
@@ -128,16 +141,16 @@ def create_package(markdown_file, source_url, title, output_zip, *, expected_ima
         os.chmod(temp_name, 0o600)
         with zipfile.ZipFile(temp_name, "w", compression=zipfile.ZIP_DEFLATED,
                              compresslevel=6) as archive:
-            _write(archive, "document.md", text.encode("utf-8"))
+            _write(archive, markdown_name, text.encode("utf-8"))
             _write(archive, "structure/meta.json", meta)
             for name, path in sorted(assets.items()):
                 _write(archive, name, path.read_bytes())
         # Reopen and verify exactly the files the package promises to contain.
         with zipfile.ZipFile(temp_name, "r") as archive:
-            expected = {"document.md", "structure/meta.json", *assets}
+            expected = {markdown_name, "structure/meta.json", *assets}
             if set(archive.namelist()) != expected or archive.testzip() is not None:
                 raise PackageError("PACKAGE_UNVERIFIED")
-            if archive.read("document.md") != text.encode("utf-8") or archive.read("structure/meta.json") != meta:
+            if archive.read(markdown_name) != text.encode("utf-8") or archive.read("structure/meta.json") != meta:
                 raise PackageError("PACKAGE_UNVERIFIED")
             for name, path in assets.items():
                 if archive.read(name) != path.read_bytes():
