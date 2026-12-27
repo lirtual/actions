@@ -193,6 +193,27 @@ class FeishuExportTests(unittest.TestCase):
                         self.assertIn("Recovered root body", body)
                         self.assertIn("Recovered nested body", body)
 
+    def test_archive_title_and_acknowledged_placeholder(self):
+        data = _data()
+        data["title"] = "课程 / Demo"
+        blocks = data["data"]["block_map"]
+        blocks["root"]["children"].append("addon")
+        blocks["addon"] = {"data": {"type": "add_ons"}, "parent_id": "root"}
+        url = "https://tenant.feishu.cn/docx/abcdefgh1234"
+        with patch.object(exporter, "extract_page_palette", return_value={}):
+            with self.assertRaisesRegex(exporter.FeishuExportError, "DOCUMENT_UNSUPPORTED"):
+                exporter.export_document(FakePage(data), url, self.root / "strict")
+            result = exporter.export_document(FakePage(data), url, self.root / "archive",
+                                              title_markdown=True, allow_add_on_placeholder=True)
+            self.assertEqual("add_ons", result["unsupported_blocks"][0]["type"])
+            with zipfile.ZipFile(result["package"]["path"]) as package:
+                self.assertEqual({"课程 _ Demo.md", "structure/meta.json"}, set(package.namelist()))
+                self.assertIn("暂不支持的块类型: add_ons", package.read("课程 _ Demo.md").decode())
+            blocks["addon"]["data"]["type"] = "image"
+            with self.assertRaisesRegex(exporter.FeishuExportError, "DOCUMENT_UNSUPPORTED"):
+                exporter.export_document(FakePage(data), url, self.root / "missing-image",
+                                         title_markdown=True, allow_add_on_placeholder=True)
+
     def test_structure_timeout_is_not_an_access_error(self):
         url = "https://tenant.feishu.cn/docx/abcdefgh1234"
         for abort, code in [("timeout", "DOCUMENT_STRUCTURE_TIMEOUT"),
