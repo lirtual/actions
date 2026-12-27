@@ -32,6 +32,13 @@ def fixture_png():
 
 PNG = fixture_png()
 
+def fixture_mpo():
+    output = BytesIO()
+    Image.new("RGB", (24, 24), "red").save(
+        output, format="MPO", save_all=True,
+        append_images=[Image.new("RGB", (24, 24), "blue")])
+    return output.getvalue()
+
 
 def _text(value):
     return {"initialAttributedTexts": {
@@ -309,6 +316,37 @@ class FeishuExportTests(unittest.TestCase):
     def test_corrupt_image_rejected(self):
         with self.assertRaisesRegex(ValueError, "ASSET_UNVERIFIED"):
             exporter.AssetSink(self.root).save_image(b"\x89PNG\r\n\x1a\nfixture", "image/png")
+
+    def test_mpo_jpeg_export_preserves_original_image(self):
+        mpo = fixture_mpo()
+        with Image.open(BytesIO(mpo)) as image:
+            self.assertEqual("MPO", image.format)
+            self.assertEqual(2, image.n_frames)
+        with patch.object(exporter, "extract_page_palette", return_value={}), \
+                patch.object(exporter, "_download", return_value=(mpo, "image/jpeg")):
+            result = exporter.export_document(FakePage(_data(include_image=True)),
+                "https://tenant.feishu.cn/docx/abcdefgh1234", self.root/"doc")
+        with zipfile.ZipFile(result["package"]["path"]) as archive:
+            images = [name for name in archive.namelist() if name.startswith("images/")]
+            self.assertEqual(1, len(images))
+            self.assertTrue(images[0].endswith(".jpg"))
+            self.assertIn(images[0], archive.read("document.md").decode())
+            self.assertEqual(mpo, archive.read(images[0]))
+
+    def test_mpo_rejects_wrong_mime_and_corrupt_later_frame(self):
+        mpo = fixture_mpo()
+        corrupt = mpo[:-2]
+        # The first image remains readable even though its companion is truncated.
+        with Image.open(BytesIO(corrupt)) as image:
+            self.assertEqual(2, image.n_frames)
+            image.load()
+            image.seek(1)
+            with self.assertRaises(OSError):
+                image.load()
+        for data, mime in ((mpo, "image/png"), (corrupt, "image/jpeg")):
+            with self.subTest(mime=mime), self.assertRaisesRegex(ValueError, "ASSET_UNVERIFIED"):
+                exporter.AssetSink(self.root).save_image(data, mime)
+        self.assertFalse((self.root/"images").exists())
 
     def test_asset_requests_use_browser_cookie_jar_and_validate_redirects(self):
         page = Mock()

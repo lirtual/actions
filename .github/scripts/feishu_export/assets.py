@@ -35,7 +35,9 @@ class AssetSink:
             else:
                 from PIL import Image, ImageSequence
                 with Image.open(BytesIO(data)) as image:
-                    if Image.MIME.get(image.format) != mime:
+                    # MPO contains JPEG images and may be served as image/jpeg.
+                    decoded_mime = "image/jpeg" if image.format == "MPO" else Image.MIME.get(image.format)
+                    if decoded_mime != mime:
                         raise ValueError()
                     image.verify()
                 with Image.open(BytesIO(data)) as image:
