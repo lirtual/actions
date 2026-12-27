@@ -85,25 +85,25 @@ test('new live Provider requires exact Email sender while legacy preflight remai
 
 test('generate one native binding and runtime sender from each approved domain',()=>{
  for(const domain of ['example.invalid','other.test']){
-  const generated=generateActionsConfig(cfg,domain,[...liveVariables,{name:'OWNER_EMAIL',type:'plain_text',text:'old@example.invalid'}]);
+  const generated=generateActionsConfig(cfg,domain,[...liveVariables,{name:'OWNER_EMAIL',type:'plain_text',text:'old@example.invalid'}],'fixture@example.invalid');
   const sender='actions@notify.'+domain;
-  assert.deepEqual(generated.vars,{ACCESS_AUD:'audience-id',ACCESS_TEAM_DOMAIN:'team.example',ADMIN_HOST:'admin.example',EMAIL_SENDER:sender});
+  assert.deepEqual(generated.vars,{ACCESS_AUD:'audience-id',ACCESS_TEAM_DOMAIN:'team.example',ADMIN_HOST:'admin.example',EMAIL_SENDER:sender,AGENT_EMAIL_TO:'fixture@example.invalid'});
   assert.deepEqual(generated.send_email,[{name:'EMAIL',allowed_sender_addresses:[sender]}]);
   assert.equal(verifyActionsPreflight({activeVersions:deployments,settings:{bindings:[
    ...bindings,{...generated.send_email[0],type:'send_email'},{name:'EMAIL_SENDER',type:'plain_text',text:sender}
   ]},secrets},sender),version);
  }
  for(const domain of [undefined,'','https://example.invalid','example.invalid.','a@b.invalid','a..invalid','-a.invalid','example.invalid:443',' x.invalid','UPPER.invalid','127.0.0.1','example.invalid\n'])
-  assert.throws(()=>generateActionsConfig(cfg,domain),/EMAIL_DOMAIN/);
+  assert.throws(()=>generateActionsConfig(cfg,domain,'fixture@example.invalid'),/EMAIL_DOMAIN/);
 });
 
 test('generated deployment preserves every live plaintext variable except OWNER_EMAIL',()=>{
- const generated=generateActionsConfig(cfg,'example.invalid',[...bindings,...liveVariables,{name:'EMAIL',type:'send_email'},{name:'EMAIL_SENDER',type:'plain_text',text:'old'},{name:'OWNER_EMAIL',type:'plain_text',text:'legacy'}]);
- assert.deepEqual(generated.vars,{ACCESS_AUD:'audience-id',ACCESS_TEAM_DOMAIN:'team.example',ADMIN_HOST:'admin.example',EMAIL_SENDER:'actions@notify.example.invalid'});
- assert.throws(()=>generateActionsConfig(cfg,'example.invalid',undefined),/live Worker variables unavailable/);
- assert.throws(()=>generateActionsConfig(cfg,'example.invalid',[...liveVariables,{name:'OWNER_EMAIL',type:'secret_text'}]),/retired Worker variable type drift/);
- assert.throws(()=>generateActionsConfig(cfg,'example.invalid',[...liveVariables,{name:'BROKEN',type:'plain_text'}]),/live Worker variable inventory invalid/);
- assert.deepEqual(generateActionsConfig(cfg,'example.invalid',[...liveVariables,{name:'NEW_RUNTIME_FLAG',type:'plain_text',text:'enabled'},{name:'OWNER_EMAIL',type:'plain_text',text:'legacy'}]).vars,{ACCESS_AUD:'audience-id',ACCESS_TEAM_DOMAIN:'team.example',ADMIN_HOST:'admin.example',NEW_RUNTIME_FLAG:'enabled',EMAIL_SENDER:'actions@notify.example.invalid'});
+ const generated=generateActionsConfig(cfg,'example.invalid',[...bindings,...liveVariables,{name:'EMAIL',type:'send_email'},{name:'EMAIL_SENDER',type:'plain_text',text:'old'},{name:'OWNER_EMAIL',type:'plain_text',text:'legacy'}],'fixture@example.invalid');
+ assert.deepEqual(generated.vars,{ACCESS_AUD:'audience-id',ACCESS_TEAM_DOMAIN:'team.example',ADMIN_HOST:'admin.example',EMAIL_SENDER:'actions@notify.example.invalid',AGENT_EMAIL_TO:'fixture@example.invalid'});
+ assert.throws(()=>generateActionsConfig(cfg,'example.invalid',undefined,'fixture@example.invalid'),/live Worker variables unavailable/);
+ assert.throws(()=>generateActionsConfig(cfg,'example.invalid',[...liveVariables,{name:'OWNER_EMAIL',type:'secret_text'}],'fixture@example.invalid'),/retired Worker variable type drift/);
+ assert.throws(()=>generateActionsConfig(cfg,'example.invalid',[...liveVariables,{name:'BROKEN',type:'plain_text'}],'fixture@example.invalid'),/live Worker variable inventory invalid/);
+ assert.deepEqual(generateActionsConfig(cfg,'example.invalid',[...liveVariables,{name:'NEW_RUNTIME_FLAG',type:'plain_text',text:'enabled'},{name:'OWNER_EMAIL',type:'plain_text',text:'legacy'}],'fixture@example.invalid').vars,{ACCESS_AUD:'audience-id',ACCESS_TEAM_DOMAIN:'team.example',ADMIN_HOST:'admin.example',NEW_RUNTIME_FLAG:'enabled',EMAIL_SENDER:'actions@notify.example.invalid',AGENT_EMAIL_TO:'fixture@example.invalid'});
 });
 test('live binding fetch reads only Worker settings and returns metadata for config generation',async()=>{
  let seen;
@@ -113,4 +113,20 @@ test('live binding fetch reads only Worker settings and returns metadata for con
  assert.equal(seen.init.redirect,'manual');
  assert.equal(result.some(x=>x.name==='OWNER_EMAIL'),true);
  await assert.rejects(()=>readLiveBindings({},fake),/blocked/);
+});
+
+test('new generated Provider binds the approved recipient and requires exact readback',()=>{
+ const to='fixture@example.invalid';
+ const sender='actions@notify.example.invalid';
+ const email={name:'EMAIL',type:'send_email',allowed_sender_addresses:[sender]};
+ const live=[...bindings,email,{name:'EMAIL_SENDER',type:'plain_text',text:sender}];
+ const g=generateActionsConfig(cfg,'example.invalid',[{name:'AGENT_EMAIL_TO',type:'plain_text',text:'old@example.invalid'}],to);
+ assert.equal(g.vars.AGENT_EMAIL_TO,to);
+ for(const invalid of [undefined,'','two@example.invalid,x@example.invalid','bad','x@example.invalid\n'])
+  assert.throws(()=>generateActionsConfig(cfg,'example.invalid',[],invalid),/AGENT_EMAIL_TO/);
+ assert.equal(verifyActionsPreflight({activeVersions:deployments,settings:{bindings:live},secrets}),version);
+ const verify=b=>verifyActionsPreflight({activeVersions:deployments,settings:{bindings:b},secrets},sender,to);
+ assert.throws(()=>verify(live),/recipient/);
+ assert.throws(()=>verify([...live,{name:'AGENT_EMAIL_TO',type:'plain_text',text:'other@example.invalid'}]),/recipient/);
+ assert.equal(verify([...live,{name:'AGENT_EMAIL_TO',type:'plain_text',text:to}]),version);
 });

@@ -6,5 +6,8 @@
     "to": "recipient@example.invalid",
     "subject": "Contract cross-check",
     "text": "Contract validation sample"
+  },
+  "agent.send": {
+    "message": "Contract validation sample"
   }
 }

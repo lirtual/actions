@@ -78,6 +78,7 @@ jobs:
       - name: Verify exact Provider and Consumer, reviewed recovery, and selected Gate safety
         env:
           EMAIL_DOMAIN: ${{ vars.EMAIL_DOMAIN }}
+          AGENT_EMAIL_TO: ${{ secrets.AGENT_EMAIL_TO }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           ACTIONS_MAINTENANCE_OPERATION: ${{ inputs.maintenance_operation }}
@@ -93,6 +94,7 @@ jobs:
         shell: bash
         env:
           EMAIL_DOMAIN: ${{ vars.EMAIL_DOMAIN }}
+          AGENT_EMAIL_TO: ${{ secrets.AGENT_EMAIL_TO }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           ACTIONS_MAINTENANCE_OPERATION: ${{ inputs.maintenance_operation }}
@@ -129,6 +131,7 @@ jobs:
       - name: Independently verify exact live Provider, Consumer, Provider bindings and Gate
         env:
           EMAIL_DOMAIN: ${{ vars.EMAIL_DOMAIN }}
+          AGENT_EMAIL_TO: ${{ secrets.AGENT_EMAIL_TO }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           EXPECTED_VERSION_ID: ${{ steps.publish.outputs.version_id }}
