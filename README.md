@@ -15,6 +15,38 @@ Provider/Consumer release. Renaming the source repository does not itself deploy
 
 Runtime behavior is defined by the workflows and tests. Production execution and authorization are managed separately.
 
+### Repository PR merge relay
+
+The composite action at `.github/actions/pr-merge-relay` forwards one native
+`pull_request.closed` merge event to the existing Workflow GitHub OIDC
+ingress. A repository-local caller on its reviewed target branch pins an
+exact source commit and supplies only the Workflow UUID:
+
+```yaml
+permissions:
+  id-token: write
+steps:
+  - uses: lirtual/actions/.github/actions/pr-merge-relay@<reviewed-source-commit>
+    with:
+      workflow_id: <reviewed-workflow-uuid>
+```
+
+The trusted caller must select merged requests only. The relay derives the
+stable source ID `repo-<repository_id>` from the native event and verifies the
+repository and base ref against GitHub's runner context. Workflow verifies
+the signed repository, ref, event and caller file separately. The relay
+projects only the native fields required by Workflow and uses the existing
+OIDC token helper. No checkout of caller code, GitHub PAT, new secret, or
+arbitrary URL is required.
+
+`ACK <status> run_id=... published_version_id=...` identifies an admission
+or an identical replay, not a completed Workflow or delivered message.
+A known capacity refusal is reported distinctly; unknown admission is not
+retried. Review the actual Run and downstream receipts before recovery.
+This repository-hosted composite action is not a Provider Action or a
+Task/Session catalog entry; direct callers use the pinned source, not an
+execution-mirror sync or Provider release.
+
 ### Document packaging and cloud delivery
 
 The document packaging and upload helpers are used independently of Media
