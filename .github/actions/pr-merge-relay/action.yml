@@ -1,0 +1,14 @@
+name: Workflow PR merge relay
+description: Forward the native merged pull request event to its reviewed Workflow source.
+inputs:
+  workflow_id:
+    description: UUID of the reviewed Workflow, configured literally by the trusted caller.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Forward the merge event
+      shell: bash
+      env:
+        WORKFLOW_RELAY_ID: ${{ inputs.workflow_id }}
+      run: python3 "$GITHUB_ACTION_PATH/../../scripts/github_event_relay.py"
